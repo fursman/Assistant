@@ -4761,6 +4761,9 @@ class VoiceAssistant:
             if VOICE_UNLOCK:
                 self.voice_unlock = voiceprint.VoiceUnlock(embedder, vp, self.logger)
                 voiceprint.write_status(vp.status_line())
+                # The mic may not be the usual one yet this early after boot.
+                threading.Thread(target=vp.keep_status_current,
+                                 name="voiceprint-status", daemon=True).start()
             self.logger.info(
                 f"Voiceprint {vp.status_line()} ({vp.count} samples): voice unlock "
                 f"{'on' if VOICE_UNLOCK else 'off'} (threshold {voiceprint.THRESHOLD}), "

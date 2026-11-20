@@ -256,6 +256,19 @@ class Voiceprint:
                 write_status(self.store(name).status_line())
         return name
 
+    def keep_status_current(self, every=10.0):
+        """Ask which mic is in use every so often, for good, so the lock
+        screen's line follows it without waiting for a turn. At boot the
+        voiceprint can load before the sound system has settled on the usual
+        mic; with voice off no turn came along to ask again, and the lock
+        screen said "learning 0/8" over a full voiceprint."""
+        while True:
+            time.sleep(every)
+            try:
+                self.mic()
+            except Exception:
+                pass
+
     def store(self, mic=None) -> _Store:
         mic = self.mic() if mic is None else mic
         if not mic or mic == self.first_mic:

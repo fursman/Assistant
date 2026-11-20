@@ -194,3 +194,24 @@ def test_a_stranger_cannot_start_another_mics_voiceprint(tmp_path, monkeypatch):
     added, score = vp.consider(STRANGER)
     assert not added and score < vpm.CROSS_MIC_FLOOR
     assert vp.count == 0
+
+
+def test_the_lock_screen_line_follows_the_mic_without_a_turn(tmp_path, monkeypatch):
+    """At boot the voiceprint loads while another mic is still the default:
+    the line says "learning 0/2". Once the usual mic is back, asking again is
+    enough to put "ready" on the lock screen; no turn has to be spoken."""
+    import time
+    monkeypatch.setattr(vpm, "ENROLL_MIN", 2)
+    monkeypatch.setattr(vpm, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(vpm, "STATUS_PATH", tmp_path / "voice-unlock")
+    learned = vpm.Voiceprint(tmp_path / "vp.npz", mic=lambda: "jabra")
+    learned.consider(USER)
+    learned.consider(USER)
+    mic = ["builtin"]
+    vp = vpm.Voiceprint(tmp_path / "vp.npz", mic=lambda: mic[0])
+    vpm.write_status(vp.status_line())
+    assert vpm.STATUS_PATH.read_text() == "learning 0/2\n"
+    mic[0] = "jabra"
+    vp._mic_cache = (time.monotonic() - 5, "builtin")
+    vp.mic()                                    # what keep_status_current does
+    assert vpm.STATUS_PATH.read_text() == "ready\n"
