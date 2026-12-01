@@ -2,7 +2,13 @@
 # Toggle the assistant panel as a normal tiled window.
 addr=$(hyprctl clients -j 2>/dev/null | jq -r '.[] | select(.class=="assistant-panel") | .address' | head -1)
 if [ -n "$addr" ]; then
-    hyprctl dispatch closewindow "address:$addr"
+    # A Lua Hyprland config (0.55+) takes Lua dispatches and rejects the old
+    # form with a syntax error, which left this able to open the panel but
+    # not to close it; a hyprlang config is the other way round.
+    hyprctl dispatch "hl.dsp.window.close({ window = \"address:$addr\" })" 2>/dev/null | grep -qx ok \
+        || hyprctl dispatch closewindow "address:$addr"
 else
-    kitty --class assistant-panel -e ~/.local/bin/assistant-panel
+    # dim_opacity: the panel's quiet lines are dimmed text, and kitty's usual
+    # 0.4 leaves them too faint to read against a see-through window.
+    kitty --class assistant-panel -o dim_opacity=0.75 -e ~/.local/bin/assistant-panel
 fi

@@ -20,8 +20,20 @@ STATUS     = os.path.join(STATE, "status")
 R="\x1b[0m"; B="\x1b[1m"; D="\x1b[2m"
 CLR="\x1b[2J\x1b[H"; HOME="\x1b[H"; HIDE="\x1b[?25l"; SHOW="\x1b[?25h"; EOL="\x1b[K"
 def fg(n): return f"\x1b[38;5;{n}m"
-GREY=fg(244); WHITE=fg(252); BLUE=fg(39); CYAN=fg(44); MAGENTA=fg(170)
-GREEN=fg(42); YELLOW=fg(220); ORANGE=fg(208)
+# Colours are the terminal's own sixteen, not fixed ones, so the panel wears
+# whatever theme the desktop is in (desktop-theme writes kitty's palette and
+# kitty re-reads it on the spot): Dracula's colours under Dracula, shades of
+# red under a red-on-black theme. The bright half is used throughout: on a
+# near-monochrome theme the normal half is too dim to read as text.
+GREY=fg(8); WHITE=fg(15); BLUE=fg(12); CYAN=fg(14); MAGENTA=fg(13)
+GREEN=fg(10); YELLOW=fg(11); ORANGE=fg(9)      # the sixteen have no orange: bright red stands in
+PLAIN=fg(7)                                    # the theme's ordinary text colour
+I="\x1b[3m"
+# Quiet text (tool steps, thinking, the key hints) is a real colour, dimmed,
+# never the theme's own "comment" grey: that grey is the hardest thing to read
+# in most themes, and dimming it as well made it worse. How far "dimmed" goes
+# is kitty's dim_opacity, which the launcher sets for this window; GREY is
+# kept for the rule under the header and the idle state.
 
 STATES = {  # glyph + colour for the phase published in status.class[0]
     "off":       ("○", "off",       GREY),
@@ -34,7 +46,7 @@ BACKENDS = {"claude": "Claude", "gemini": "Gemini", "local": "Local", "network":
 ROLES = {  # colour + label + whether it is dimmed secondary text
     "you":       (BLUE,    "You",       False),
     "assistant": (WHITE,   "Assistant", False),
-    "thinking":  (GREY,    "· thinking",True),
+    "thinking":  (PLAIN + I, "· thinking",True),
     "tool":      (CYAN,    "· tool",    True),
     "system":    (ORANGE,  "· system",  True),
 }
@@ -88,7 +100,7 @@ def render(cols, rows):
     head = [
         "  " + left_col + " " * pad + right_col,
         "",
-        f"{D}{GREY}  {'─' * (cols - 2)}{R}",
+        f"{GREY}  {'─' * (cols - 2)}{R}",
     ]
 
     body = []
@@ -99,7 +111,7 @@ def render(cols, rows):
             body.append(f"  {col}{D if dim else ''}{ln}{R}")
         body.append("")
 
-    foot = f"{D}{GREY}  SUPER tap: mic   SUPER+M: backend   SUPER+SHIFT+A: new{R}"
+    foot = f"{D}{PLAIN}  SUPER tap: mic   SUPER+M: backend   SUPER+SHIFT+A: new{R}"
     avail = rows - len(head) - 1
     body = body[-avail:] if avail > 0 else []
 
