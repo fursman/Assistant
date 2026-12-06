@@ -1,0 +1,6 @@
+cache10k-s0.8-nomtp | --cpu-moe --moe-cache-mib 10000 --moe-cache-cpu-share 0.8 -t 8
+cache10k-s0.8-mtp1  | --cpu-moe --moe-cache-mib 10000 --moe-cache-cpu-share 0.8 -t 8 --spec-type draft-mtp --spec-draft-n-max 1
+cache10k-s0.8-mtp2  | --cpu-moe --moe-cache-mib 10000 --moe-cache-cpu-share 0.8 -t 8 --spec-type draft-mtp --spec-draft-n-max 2
+cache10k-s0.5-mtp1  | --cpu-moe --moe-cache-mib 10000 --moe-cache-cpu-share 0.5 -t 8 --spec-type draft-mtp --spec-draft-n-max 1
+cache10k-s1.0-mtp1  | --cpu-moe --moe-cache-mib 10000 --moe-cache-cpu-share 1.0 -t 8 --spec-type draft-mtp --spec-draft-n-max 1
+static-ncmoe20-mtp1 | --n-cpu-moe 20 -t 8 --spec-type draft-mtp --spec-draft-n-max 1

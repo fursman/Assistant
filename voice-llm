@@ -3,6 +3,12 @@
 # Qwen3.8-27B llama-server, and start/stop the model server to match.
 #
 #   voice-llm status | auto | claude | gemini | qwen | network | dsh | logs | discover
+#   voice-llm model [qwen38 | qwen4] [--no-restart]
+#
+# `model` picks WHICH local model the local backend runs: Qwen3.8-27B (dense,
+# all on the GPU) or Qwen4-35B-A3B (sparse MoE: backbone + MTP head on the GPU,
+# hottest experts cached in VRAM, the rest in RAM, the engram table on SSD).
+# Both serve on 127.0.0.1:8081 and their units Conflict, so only one holds the GPU.
 #
 # `network` is a llama-server on another machine (VOICE_ASSISTANT_NETWORK_URL
 # in the env file); nothing here starts or stops it. `discover` looks for
@@ -127,7 +133,71 @@ wait_ready() {
     return 1
 }
 
+# Local models this machine can run: name -> "<unit> <alias> <router timeout s> <prefetch timeout s>".
+# The timeouts are the turn router's (its /judge call on the same server). Qwen4's experts live
+# in RAM, so the judge's short prompt reads are CPU-bound: ~2.2 s a turn on a cool laptop
+# (2026-12-05) against ~0.8 s for the dense Qwen3.8 on the GPU. Its own limit keeps the router
+# (and the judge alarm) from calling a slow judge a dead one. "-" = the assistant's default.
+declare -A LOCAL_MODELS=(
+    [qwen38]="qwen38.service qwen3.8-27b - -"
+    [qwen4]="qwen4.service qwen4-35b-a3b 4.0 5.0"
+)
+
+set_env() {   # set_env KEY VALUE; VALUE "-" removes the key (back to the default)
+    mkdir -p "$(dirname "$ENV_FILE")"; touch "$ENV_FILE"
+    if [[ "$2" == - ]]; then
+        sed -i "/^$1=/d" "$ENV_FILE"
+    elif grep -qE "^$1=" "$ENV_FILE"; then
+        sed -i "s|^$1=.*|$1=$2|" "$ENV_FILE"
+    else
+        echo "$1=$2" >> "$ENV_FILE"
+    fi
+}
+
 case "${1:-status}" in
+  model)
+    want="${2:-}"
+    if [[ -z "$want" ]]; then
+        echo "Local model: $MODEL_NAME ($SERVER, $(systemctl --user is-active "$SERVER" 2>/dev/null))"
+        for k in "${!LOCAL_MODELS[@]}"; do
+            read -r u a _ _ <<<"${LOCAL_MODELS[$k]}"
+            systemctl --user cat "$u" &>/dev/null && echo "  voice-llm model $k   -> $a ($u)"
+        done
+        exit 0
+    fi
+    [[ -n "${LOCAL_MODELS[$want]:-}" ]] || { err "unknown model '$want' (known: ${!LOCAL_MODELS[*]})"; exit 2; }
+    read -r new_unit new_alias router_timeout prefetch_timeout <<<"${LOCAL_MODELS[$want]}"
+    systemctl --user cat "$new_unit" &>/dev/null || { err "$new_unit is not installed on this machine"; exit 1; }
+    old_unit="$SERVER"
+    was_active=0; systemctl --user is-active "$old_unit" &>/dev/null && was_active=1
+    was_enabled=0; systemctl --user is-enabled "$old_unit" &>/dev/null && was_enabled=1
+    set_env VOICE_ASSISTANT_LOCAL_UNIT "$new_unit"
+    set_env VOICE_ASSISTANT_LOCAL_MODEL "$new_alias"
+    set_env VOICE_ASSISTANT_ROUTER_TIMEOUT "$router_timeout"
+    set_env VOICE_ASSISTANT_ROUTER_PREFETCH_TIMEOUT "$prefetch_timeout"
+    SERVER="$new_unit"; MODEL_NAME="$new_alias"
+    if [[ "$old_unit" != "$new_unit" ]] && (( was_enabled )); then
+        systemctl --user disable "$old_unit" &>/dev/null
+        systemctl --user enable "$new_unit" &>/dev/null
+    fi
+    if (( was_active )) || [[ "${3:-}" == --start || "${4:-}" == --start ]]; then
+        # The units Conflict: starting one stops the other and frees the GPU first.
+        info "Starting $new_unit ($new_alias onto the dGPU)"
+        systemctl --user start "$new_unit" || { err "$new_unit did not start"; echo "  journalctl --user -u $new_unit -n 40 --no-pager"; exit 1; }
+        wait_ready 600 && ok "Model server is serving $new_alias" || { err "$new_unit did not come up"; exit 1; }
+    else
+        info "$new_unit is not started (the local model was not running); \`voice-llm qwen\` starts it"
+    fi
+    # The assistant reads the unit and alias at start. From inside the assistant
+    # (a voice request), pass --no-restart: the change applies at its next start.
+    if [[ " ${*:2} " == *" --no-restart "* ]]; then
+        warn "assistant not restarted: it picks up $new_alias at its next start"
+    else
+        restart_assistant
+    fi
+    ok "Local model is $new_alias ($new_unit)"
+    ;;
+
   status)
     echo "Voice assistant LLM backend"
     echo "==========================="
@@ -283,7 +353,7 @@ case "${1:-status}" in
     ;;
 
   *)
-    echo "usage: voice-llm [status|auto|claude|gemini|qwen|network|dsh|logs|discover]"
+    echo "usage: voice-llm [status|auto|claude|gemini|qwen|network|dsh|logs|discover|model]"
     echo
     echo "  status   what is configured, what it resolves to, and why"
     echo "  auto     pick per machine: local model if it fits, Claude otherwise (default)"
@@ -294,6 +364,8 @@ case "${1:-status}" in
     echo "  gemini   force Gemini, through Google's Antigravity CLI (agy)"
     echo "  logs     follow the model server"
     echo "  discover model servers on the LAN (the swap key's network stops)"
+    echo "  model    which local model: qwen38 (Qwen3.8-27B) or qwen4 (Qwen4-35B-A3B)"
+    echo "           [--start] start it even if none was running, [--no-restart] leave the assistant be"
     exit 2
     ;;
 esac

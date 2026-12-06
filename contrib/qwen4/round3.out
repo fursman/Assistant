@@ -1,0 +1,73 @@
+Running as unit: q4tune.service; invocation ID: 9faee08f8ee946afa582ba192d38286e
+== judge-mmcpu-c10k-t6-d1  (load 6s)  rss 24G  vram 14474 MiB
+   prose          prompt     46 tok @   108.4 t/s | gen   300 tok @  66.28 t/s | wall    4.9s | draft acc 138/161
+   code           prompt     40 tok @    65.9 t/s | gen   300 tok @  51.16 t/s | wall    6.5s | draft acc 145/153
+   voice          prompt     47 tok @    77.1 t/s | gen   189 tok @  53.37 t/s | wall    4.1s | draft acc 87/102
+   mean gen: 56.94 t/s
+   read-long      prompt  10057 tok @   475.7 t/s | gen     2 tok @  10.41 t/s | wall   21.2s | draft acc 1/1
+      answer: 7 (expected 7)
+   vram after bench: 14628 MiB
+Running as unit: q4tune.service; invocation ID: 411a6d39f9c645b4aa015033abd85909
+== judge-mmgpu-c9k-t6-d1  (load 4s)  rss 23G  vram 14586 MiB
+   prose          prompt     46 tok @    97.7 t/s | gen   300 tok @  61.61 t/s | wall    5.3s | draft acc 135/163
+   code           prompt     40 tok @    75.4 t/s | gen   300 tok @  48.47 t/s | wall    6.7s | draft acc 144/154
+   voice          prompt     47 tok @    84.0 t/s | gen   169 tok @  46.45 t/s | wall    4.2s | draft acc 71/98
+   mean gen: 52.18 t/s
+   read-long      prompt  10057 tok @   446.2 t/s | gen     2 tok @  10.17 t/s | wall   22.6s | draft acc 1/1
+      answer: 7 (expected 7)
+   vram after bench: 14740 MiB
+Running as unit: q4tune.service; invocation ID: 64b6801146c94c5f913562a7379e8b49
+== judge-c10k-t6-d2  (load 4s)  rss 23G  vram 14482 MiB
+   prose          prompt     46 tok @   111.3 t/s | gen   300 tok @  61.23 t/s | wall    5.3s | draft acc 162/272
+   code           prompt     40 tok @    80.5 t/s | gen   300 tok @  51.06 t/s | wall    6.4s | draft acc 182/233
+   voice          prompt     47 tok @    92.2 t/s | gen   186 tok @  44.12 t/s | wall    4.7s | draft acc 98/174
+   mean gen: 52.13 t/s
+   read-long      prompt  10057 tok @   482.1 t/s | gen     2 tok @   8.63 t/s | wall   21.0s | draft acc 0/2
+      answer: 7 (expected 7)
+   vram after bench: 14612 MiB
+Running as unit: q4tune.service; invocation ID: 18d6e2e2f6e944b1a65fcfb1dfb79e73
+== judge-c10k-t4-d1  (load 4s)  rss 23G  vram 14474 MiB
+   prose          prompt     46 tok @   111.9 t/s | gen   300 tok @  68.56 t/s | wall    4.8s | draft acc 138/161
+   code           prompt     40 tok @    80.5 t/s | gen   300 tok @  53.52 t/s | wall    6.1s | draft acc 145/153
+   voice          prompt     47 tok @    91.7 t/s | gen   189 tok @  56.85 t/s | wall    3.8s | draft acc 87/102
+   mean gen: 59.64 t/s
+   read-long      prompt  10057 tok @   499.3 t/s | gen     2 tok @  13.33 t/s | wall   20.2s | draft acc 1/1
+      answer: 7 (expected 7)
+   vram after bench: 14628 MiB
+Running as unit: q4tune.service; invocation ID: 8a366cc0040c43d7ab4ff9051ab8fb6c
+== judge-c10k-t8-d1  (load 4s)  rss 23G  vram 14474 MiB
+   prose          prompt     46 tok @   112.0 t/s | gen   300 tok @  65.16 t/s | wall    5.0s | draft acc 138/161
+   code           prompt     40 tok @    80.3 t/s | gen   300 tok @  48.52 t/s | wall    6.7s | draft acc 145/153
+   voice          prompt     47 tok @    54.2 t/s | gen   189 tok @  53.54 t/s | wall    4.4s | draft acc 87/102
+   mean gen: 55.74 t/s
+   read-long      prompt  10057 tok @   461.9 t/s | gen     2 tok @   8.73 t/s | wall   21.9s | draft acc 1/1
+      answer: 7 (expected 7)
+   vram after bench: 14604 MiB
+Running as unit: q4tune.service; invocation ID: 584615f457fd4ce0a2ff9759721cb90b
+== judge-c10k-t6-d1-ub1024  (load 4s)  rss 23G  vram 14584 MiB
+   prose          prompt     46 tok @    87.1 t/s | gen   300 tok @  65.56 t/s | wall    5.1s | draft acc 138/161
+   code           prompt     40 tok @    79.5 t/s | gen   300 tok @  47.54 t/s | wall    6.8s | draft acc 145/153
+   voice          prompt     47 tok @    94.0 t/s | gen   189 tok @  54.32 t/s | wall    4.0s | draft acc 87/102
+   mean gen: 55.81 t/s
+   read-long      prompt  10057 tok @   676.3 t/s | gen     2 tok @   9.74 t/s | wall   15.0s | draft acc 1/1
+      answer: 7 (expected 7)
+   vram after bench: 14782 MiB
+Running as unit: q4tune.service; invocation ID: dbeb9c5b33804c6fb176afbe03112a30
+== judge-c10k-t6-d1-ub2048  (load 4s)  rss 23G  vram 15076 MiB
+   prose          prompt     46 tok @   116.1 t/s | gen   300 tok @  63.01 t/s | wall    5.2s | draft acc 138/161
+   code           prompt     40 tok @    55.6 t/s | gen   300 tok @  48.78 t/s | wall    6.9s | draft acc 145/153
+   voice          prompt     47 tok @    71.0 t/s | gen   189 tok @  48.11 t/s | wall    4.6s | draft acc 87/102
+   mean gen: 53.30 t/s
+   read-long      prompt  10057 tok @  1011.6 t/s | gen     2 tok @  10.19 t/s | wall   10.1s | draft acc 1/1
+      answer: 7 (expected 7)
+   vram after bench: 15406 MiB
+Running as unit: q4tune.service; invocation ID: 1fbf2044753b4c99bddcdfba6835c062
+== judge-c10k-t6-nomtp  (load 4s)  rss 23G  vram 14080 MiB
+   prose          prompt     46 tok @    94.3 t/s | gen   300 tok @  56.99 t/s | wall    5.8s
+   code           prompt     40 tok @    67.7 t/s | gen   300 tok @  41.02 t/s | wall    7.9s
+   voice          prompt     47 tok @    76.2 t/s | gen   197 tok @  45.26 t/s | wall    5.0s
+   mean gen: 47.76 t/s
+   read-long      prompt  10057 tok @   426.6 t/s | gen     2 tok @  17.52 t/s | wall   23.6s
+      answer: 7 (expected 7)
+   vram after bench: 14198 MiB
+SWEEP_DONE

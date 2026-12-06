@@ -1,0 +1,7 @@
+best-repeat      | --cpu-moe --moe-cache-mib 10000 --moe-cache-cpu-share 0.8 -t 8 --spec-type draft-mtp --spec-draft-n-max 1
+t6               | --cpu-moe --moe-cache-mib 10000 --moe-cache-cpu-share 0.8 -t 6 --spec-type draft-mtp --spec-draft-n-max 1
+t12              | --cpu-moe --moe-cache-mib 10000 --moe-cache-cpu-share 0.8 -t 12 --spec-type draft-mtp --spec-draft-n-max 1
+t16              | --cpu-moe --moe-cache-mib 10000 --moe-cache-cpu-share 0.8 -t 16 --spec-type draft-mtp --spec-draft-n-max 1
+s0.7             | --cpu-moe --moe-cache-mib 10000 --moe-cache-cpu-share 0.7 -t 8 --spec-type draft-mtp --spec-draft-n-max 1
+s0.9             | --cpu-moe --moe-cache-mib 10000 --moe-cache-cpu-share 0.9 -t 8 --spec-type draft-mtp --spec-draft-n-max 1
+cache11500       | --cpu-moe --moe-cache-mib 11500 --moe-cache-cpu-share 0.8 -t 8 --spec-type draft-mtp --spec-draft-n-max 1

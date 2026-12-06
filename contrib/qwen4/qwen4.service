@@ -1,0 +1,78 @@
+[Unit]
+Description=Qwen4-35B-A3B (llama-server, sparse MoE: backbone + MTP on the 3080, hot experts cached in VRAM, engram on SSD, /judge)
+Documentation=https://unsloth.ai/docs/models/qwen4
+# The alternative to qwen38.service on the same port; only one fits the 16 GB card.
+# Conflicts= works both ways: starting either stops the other. `voice-llm model qwen4|qwen38` switches.
+Conflicts=qwen38.service
+ConditionPathExists=%h/models/unsloth/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+ConditionPathExists=%h/llama.cpp-qwen4/build/bin/llama-server
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=exec
+Environment=CUDA_VISIBLE_DEVICES=0
+# Same GPU guard as qwen38 (skip, not fail, when the card is busy or passed through).
+# Measured: 14.6 GB idle, 14.8 GB after a 10K-token prompt.
+Environment=QWEN38_NEED_MIB=15000
+ExecCondition=%h/.local/bin/qwen38-gpu-ok
+# Judge options as for qwen38 (contrib/llama.cpp/server-judge.h).
+Environment=LLAMA_JUDGE_SYS_CKPT=0
+Environment=LLAMA_JUDGE_TRIE=0
+Environment=LLAMA_JUDGE_PAD=full
+#
+# Tuned on Blade17 (i7-10875H, RTX 3080 Laptop 16 GB, 61 GB RAM) 2026-12-05, performance
+# profile, bench = 3 x 300-token generations + a 10K-token read (~/qwen4-tune/round*.out):
+#   Weights: Unsloth UD-Q4_K_XL main file (24.7 GB, MTP head embedded) + the Q8_0 engram table
+#       (21.8 GB) instead of the quant's own IQ4_NL one, via --ple: Unsloth measured ~6% lower KLD.
+#   --cpu-moe + --moe-cache-mib 10000
+#       Every routed expert lives in RAM (mmap), and the most-used ones are cached on the GPU.
+#       20 tok/s with no cache -> 46 with it. A static split (--n-cpu-moe 20) was 34.
+#       11.5 GB of cache was ~1 tok/s faster but leaves no room for the judge.
+#   --moe-cache-cpu-share 0.7
+#       Share of cache misses the CPU computes instead of uploading: 0.5-0.8 best, 1.0 cost 8 tok/s.
+#   --spec-type draft-mtp --spec-draft-n-max 1
+#       The built-in MTP head: 48 -> 57 tok/s. Depth 2 was slower (52): every rejected draft
+#       is more experts to page in.
+#   -t 4
+#       4 threads 60 tok/s, 6: 57, 8: 56, 16: 37. Fewer cores boost higher; the work is RAM-bound.
+#   -b/-ub 1024
+#       Prompt reading 500 -> 650 tok/s for ~1 tok/s of generation. 2048 read at ~1050 tok/s
+#       but generated at ~50.
+#   --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU
+#       The engram is read from the SSD on demand (a few rows per token), so the 22 GB table
+#       costs page cache, not RAM. --load-mode none would copy experts + engram (~44 GB) into
+#       RAM, which does not fit next to everything else.
+#   --mmproj ... --no-mmproj-offload
+#       Vision on the CPU: a 256 px image in 5.4 s. On the GPU it takes ~1 GB from the expert
+#       cache (52 vs 57 tok/s).
+#   --ctx-checkpoints 0 --cache-ram 0, --parallel 1 --judge-slots 2 --kv-unified
+#       As for qwen38: no per-prompt recurrent snapshots, no RAM prompt cache, two judge sequences.
+# Result: ~55 tok/s generation, ~650 tok/s prompt, 14.6 GB VRAM, ~24 GB RSS (mostly page cache).
+ExecStart=%h/llama.cpp-qwen4/build/bin/llama-server \
+    --model %h/models/unsloth/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
+    --ple %h/models/unsloth/Qwen4-35B-A3B-GGUF/engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file \
+    --mmproj %h/models/unsloth/Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf --no-mmproj-offload \
+    --alias qwen4-35b-a3b \
+    --host 127.0.0.1 --port 8081 \
+    -ngl 99 --cpu-moe -ot per_layer_token_embd=CPU \
+    --moe-cache-mib 10000 --moe-cache-cpu-share 0.7 \
+    --spec-type draft-mtp --spec-draft-n-max 1 \
+    --load-mode mmap --lazy-mode on \
+    --flash-attn on --ctx-size 32768 \
+    -b 1024 -ub 1024 \
+    --parallel 1 --judge-slots 2 --kv-unified \
+    --ctx-checkpoints 0 --cache-ram 0 \
+    --jinja --reasoning-format auto --reasoning off \
+    --threads 4 \
+    --temp 0.7 --top-p 0.8 --top-k 20 --presence-penalty 1.5 --min-p 0
+ExecStartPost=/bin/sh -c 'until curl -sf --max-time 2 http://127.0.0.1:8081/health >/dev/null; do kill -0 "$MAINPID" 2>/dev/null || exit 1; sleep 1; done'
+TimeoutStartSec=600
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=qwen4
+
+[Install]
+WantedBy=default.target

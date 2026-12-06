@@ -1,0 +1,50 @@
+Running as unit: q4tune.service; invocation ID: be7193ff648c47d1ae6992e3a14e5fc8
+== best-repeat  (load 4s)  rss 23G  vram 14252 MiB
+   prose          prompt     46 tok @   104.0 t/s | gen   300 tok @  52.64 t/s | wall    6.2s | draft acc 129/170
+   code           prompt     40 tok @    63.6 t/s | gen   300 tok @  46.74 t/s | wall    7.1s | draft acc 144/155
+   voice          prompt     47 tok @    63.0 t/s | gen   168 tok @  46.05 t/s | wall    4.4s | draft acc 74/94
+   mean gen: 48.48 t/s
+   vram after bench: 14320 MiB
+Running as unit: q4tune.service; invocation ID: 61179843519a46fb9d6c2d10ed720b38
+== t6  (load 4s)  rss 23G  vram 14252 MiB
+   prose          prompt     46 tok @   108.8 t/s | gen   300 tok @  56.11 t/s | wall    5.8s | draft acc 129/170
+   code           prompt     40 tok @    64.7 t/s | gen   300 tok @  47.89 t/s | wall    6.9s | draft acc 144/155
+   voice          prompt     47 tok @    61.9 t/s | gen   168 tok @  50.03 t/s | wall    4.1s | draft acc 74/94
+   mean gen: 51.34 t/s
+   vram after bench: 14320 MiB
+Running as unit: q4tune.service; invocation ID: 486232daccba45ad8407f5e6433dddb3
+== t12  (load 4s)  rss 23G  vram 14252 MiB
+   prose          prompt     46 tok @    98.1 t/s | gen   300 tok @  50.29 t/s | wall    6.5s | draft acc 129/170
+   code           prompt     40 tok @    54.0 t/s | gen   300 tok @  44.60 t/s | wall    7.5s | draft acc 144/155
+   voice          prompt     47 tok @    56.6 t/s | gen   168 tok @  47.06 t/s | wall    4.4s | draft acc 74/94
+   mean gen: 47.32 t/s
+   vram after bench: 14320 MiB
+Running as unit: q4tune.service; invocation ID: 91ee008a25ff40af92bc4e8bbc01028d
+== t16  (load 5s)  rss 23G  vram 14252 MiB
+   prose          prompt     46 tok @    80.4 t/s | gen   300 tok @  40.81 t/s | wall    7.9s | draft acc 129/170
+   code           prompt     40 tok @    29.4 t/s | gen   300 tok @  34.24 t/s | wall   10.1s | draft acc 144/155
+   voice          prompt     47 tok @    42.0 t/s | gen   168 tok @  35.09 t/s | wall    5.9s | draft acc 74/94
+   mean gen: 36.71 t/s
+   vram after bench: 14320 MiB
+Running as unit: q4tune.service; invocation ID: c0bfc16f24f448c1a5a8c3df1f92fd6b
+== s0.7  (load 4s)  rss 23G  vram 14252 MiB
+   prose          prompt     46 tok @    93.7 t/s | gen   300 tok @  58.91 t/s | wall    5.6s | draft acc 134/164
+   code           prompt     40 tok @    57.8 t/s | gen   300 tok @  47.27 t/s | wall    7.1s | draft acc 145/154
+   voice          prompt     47 tok @    46.1 t/s | gen   183 tok @  46.29 t/s | wall    5.0s | draft acc 77/106
+   mean gen: 50.82 t/s
+   vram after bench: 14320 MiB
+Running as unit: q4tune.service; invocation ID: ab94e994633145b29461beb7f09a42b6
+== s0.9  (load 4s)  rss 23G  vram 14252 MiB
+   prose          prompt     46 tok @   121.3 t/s | gen   300 tok @  56.97 t/s | wall    5.7s | draft acc 132/166
+   code           prompt     40 tok @    68.0 t/s | gen   300 tok @  43.47 t/s | wall    7.5s | draft acc 143/155
+   voice          prompt     47 tok @    64.4 t/s | gen   166 tok @  43.93 t/s | wall    4.5s | draft acc 73/93
+   mean gen: 48.12 t/s
+   vram after bench: 14346 MiB
+Running as unit: q4tune.service; invocation ID: 11789df637744e87afdffd9265c3d4aa
+== cache11500  (load 4s)  rss 23G  vram 15750 MiB
+   prose          prompt     46 tok @   125.1 t/s | gen   300 tok @  59.23 t/s | wall    5.5s | draft acc 131/167
+   code           prompt     40 tok @    76.2 t/s | gen   300 tok @  49.01 t/s | wall    6.7s | draft acc 145/153
+   voice          prompt     47 tok @    71.3 t/s | gen   180 tok @  46.73 t/s | wall    4.5s | draft acc 77/103
+   mean gen: 51.66 t/s
+   vram after bench: 15844 MiB
+SWEEP_DONE
