@@ -643,6 +643,10 @@ install_local_llm() {
                 fi
             fi
         fi
+        # LLAMA_USE_PREBUILT_UI=OFF: the pin is fetched shallow, so the build number is 1 and
+        # the prebuilt web UI "b1" does not exist; the fallback "latest" UI then fails the
+        # pinned tree's asset check and the whole build with it (Blade17, 2026-11-29). The
+        # assistant only uses the API, so the server is built without the web UI.
         # CMAKE_CUDA_HOST_COMPILER is passed explicitly: without it CMake omits
         # -ccbin and nvcc picks whichever g++ the PATH shim finds first.
         cmake -S "$LLAMA_DIR" -B "$LLAMA_DIR/build" \
@@ -651,6 +655,7 @@ install_local_llm() {
             -DCMAKE_CUDA_ARCHITECTURES="$arch" \
             -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-13 \
             -DLLAMA_CURL=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_USE_PREBUILT_UI=OFF \
             || { log_error "cmake configure failed"; return 1; }
         # -j8 rather than nproc: this class of laptop throttles to ~1.1 GHz at
         # 100 C with 16 jobs, and builds slower than with 8.
@@ -723,13 +728,16 @@ exec python3 voice_assistant.py "\$@"
 EXECEOF
 chmod +x ~/.local/bin/voice-assistant
 
-install -m 0755 voice-llm ~/.local/bin/voice-llm
-install -m 0755 voice-assistant-ctl ~/.local/bin/voice-assistant-ctl
-install -m 0755 assistant ~/.local/bin/assistant
-install -m 0755 contrib/hyprland/assistant-panel.py     ~/.local/bin/assistant-panel
-install -m 0755 contrib/hyprland/assistant-panel-toggle ~/.local/bin/assistant-panel-toggle
-install -m 0755 contrib/hyprland/assistant-menu         ~/.local/bin/assistant-menu
-install -m 0755 contrib/jabra/jabra-buttons.py          ~/.local/bin/voice-assistant-jabra
+# A development machine may have some of these symlinked into the checkout already:
+# `install` refuses to copy a file onto itself and, under set -e, ended the script here.
+put() { [[ "$1" -ef "$2" ]] || install -m 0755 "$1" "$2"; }
+put voice-llm ~/.local/bin/voice-llm
+put voice-assistant-ctl ~/.local/bin/voice-assistant-ctl
+put assistant ~/.local/bin/assistant
+put contrib/hyprland/assistant-panel.py     ~/.local/bin/assistant-panel
+put contrib/hyprland/assistant-panel-toggle ~/.local/bin/assistant-panel-toggle
+put contrib/hyprland/assistant-menu         ~/.local/bin/assistant-menu
+put contrib/jabra/jabra-buttons.py          ~/.local/bin/voice-assistant-jabra
 
 # ── Systemd Service ──────────────────────────────────────────────────────
 
