@@ -442,9 +442,9 @@ VOICE_ASSISTANT_SMART_TURN=1
 
 # --- whose voice ---
 # Ignore turns in any voice but yours (SUPER+CTRL+V toggles it and writes it
-# here). Unlocking the screen by voice is separate, and off.
+# here). Unlocking the screen by voice is separate, and on: 0 turns it off.
 #VOICE_ASSISTANT_VOICE_ONLY=1
-#VOICE_ASSISTANT_VOICE_UNLOCK=1
+#VOICE_ASSISTANT_VOICE_UNLOCK=0
 ENVEOF
 fi
 
@@ -738,6 +738,8 @@ put contrib/hyprland/assistant-panel.py     ~/.local/bin/assistant-panel
 put contrib/hyprland/assistant-panel-toggle ~/.local/bin/assistant-panel-toggle
 put contrib/hyprland/assistant-menu         ~/.local/bin/assistant-menu
 put contrib/jabra/jabra-buttons.py          ~/.local/bin/voice-assistant-jabra
+# The lock screen's phrase for voice unlock (hyprlock.conf runs it in a label).
+put contrib/voice-unlock/voice-unlock-phrase ~/.local/bin/voice-unlock-phrase
 
 # ── Systemd Service ──────────────────────────────────────────────────────
 

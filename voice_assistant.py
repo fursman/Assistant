@@ -240,12 +240,12 @@ SAVE_TURNS_DIR = Path(os.getenv(
     str(Path.home() / ".local/state/voice-assistant/turns")))
 SAVE_TURNS_KEEP = int(os.getenv("VOICE_ASSISTANT_SAVE_TURNS_KEEP", "300"))
 
-# Opt-in: unlock hyprlock by voice (voiceprint.py). The lock screen shows a
-# random phrase (contrib/voice-unlock); saying it in the user's own voice
+# On unless set to 0: unlock hyprlock by voice (voiceprint.py). The lock screen
+# shows a random phrase (contrib/voice-unlock); saying it in the user's own voice
 # unlocks. The voiceprint is learned from ordinary turns while unlocked; only
-# their embeddings are kept, never the audio.
-VOICE_UNLOCK = os.getenv("VOICE_ASSISTANT_VOICE_UNLOCK", "0").strip().lower() \
-    in ("1", "true", "yes", "on")
+# their embeddings are kept, never the audio. Without hyprlock it does nothing.
+VOICE_UNLOCK = os.getenv("VOICE_ASSISTANT_VOICE_UNLOCK", "1").strip().lower() \
+    not in ("0", "false", "no", "off")
 # Voice-only: a turn in anyone else's voice (the TV, other people in the room)
 # is dropped without a sound, like a locked screen's. Uses the same voiceprint
 # but needs no lock screen, so a laptop can have it without the unlock. This
@@ -987,14 +987,9 @@ WAKE_SCREEN = os.getenv("VOICE_ASSISTANT_WAKE_SCREEN", "1").strip().lower() \
 # its stop command) before the window exists, then ignores every later keypress.
 # e.g. VOICE_ASSISTANT_WAKE_CMD="$HOME/.local/bin/screensaver stop"
 WAKE_CMD = os.getenv("VOICE_ASSISTANT_WAKE_CMD", "").strip()
-# A file that exists while something is drawn over the lock screen and hides its
-# unlock phrase (home-dash's live dashboard). The user's own voice then wakes the
-# screen, which brings the phrase back. Absent file: nothing changes.
 # Lines a caller put in front of a question to say where it came from ("[context: asked from
 # the Galaxy Watch ...]"). They are for the model, not for the judge.
 _CALLER_CONTEXT = re.compile(r"\A(?:\s*\[context:[^\n]*\]\s*\n)+")
-LOCK_OVERLAY_FILE = Path(os.path.expanduser(os.getenv(
-    "VOICE_ASSISTANT_LOCK_OVERLAY_FILE", "~/.local/state/home-dash/weblock-up")))
 
 
 _desktop_checked_at = 0.0
@@ -4845,20 +4840,23 @@ class VoiceAssistant:
             return None
 
     def _reveal_lock_phrase(self, vu, audio, emb=None):
-        """Something covers the lock screen and the user spoke: show its phrase.
+        """The screen is locked and the user spoke, not the phrase: show it.
 
-        Only the user's own voice does this, so a conversation in the room
-        doesn't keep pulling the dashboard down. Nothing is unlocked or said;
-        the screen wake counts as input, which the overlay already answers to."""
+        The phrase is hidden while the locked screen has gone dark, or while
+        something is drawn over the lock (home-dash's dashboard). The screen
+        wake counts as input, which turns the screen back on and takes the
+        overlay down. Only the user's own voice does this, so a conversation
+        or a TV in the room doesn't keep the screen lit. Nothing is unlocked
+        or said."""
         import voiceprint
-        if not LOCK_OVERLAY_FILE.exists() or not vu.voiceprint.ready:
+        if not vu.voiceprint.ready:
             return False
         if emb is None:
             emb = self._speaker_embedding(audio)
         if emb is None:
             return False
         ok, score, bar = voiceprint.voice_only_verdict(vu.voiceprint, emb, len(audio) / SAMPLE_RATE)
-        self.logger.info(f"Locked, overlay up: voice {score:.2f} vs {bar:.2f} "
+        self.logger.info(f"Locked: voice {score:.2f} vs {bar:.2f} "
                          f"{'shows the phrase' if ok else 'ignored'}")
         if ok:
             _wake_screen()

@@ -620,41 +620,30 @@ def test_pre_roll_zero_is_just_the_trigger_chunk():
     assert len(pr.take(_chunk(0.2, 2))) == int(va.SAMPLE_RATE * 0.2)
 
 
-# --- Speaking to a lock screen with something drawn over it ---------------------
+# --- Speaking to a locked screen: dark, or with something drawn over it ----------
 
-def _overlay_host(tmp_path, monkeypatch, voice, heard="hello there"):
+def _locked_host(tmp_path, monkeypatch, voice, heard="hello there"):
     import voiceprint
     host = GateHost(tmp_path, heard, voice)
     host.voice_unlock = SimpleNamespace(voiceprint=host._voiceprint, attempt=lambda *a: "unlocking")
     monkeypatch.setattr(voiceprint, "hyprlock_pid", lambda: 4242)
     monkeypatch.setattr(voiceprint, "current_phrase", lambda pid: "pepper winter basket bucket")
-    flag = tmp_path / "overlay-up"
-    monkeypatch.setattr(va, "LOCK_OVERLAY_FILE", flag)
-    return host, flag
+    return host
 
 
 def test_own_voice_brings_the_phrase_back(tmp_path, monkeypatch, gate, wakes):
-    host, flag = _overlay_host(tmp_path, monkeypatch, USER_VOICE)
-    flag.touch()
+    host = _locked_host(tmp_path, monkeypatch, USER_VOICE)
     assert host._speaker_turn(np.zeros(3 * va.SAMPLE_RATE, np.float32), "hello there") == ""
     assert wakes == [True] and host.asked == []
 
 
-def test_another_voice_leaves_the_overlay(tmp_path, monkeypatch, gate, wakes):
-    host, flag = _overlay_host(tmp_path, monkeypatch, OTHER_VOICE)
-    flag.touch()
-    assert host._speaker_turn(np.zeros(3 * va.SAMPLE_RATE, np.float32), "hello there") == ""
-    assert wakes == []
-
-
-def test_no_overlay_no_wake(tmp_path, monkeypatch, gate, wakes):
-    host, flag = _overlay_host(tmp_path, monkeypatch, USER_VOICE)
+def test_another_voice_leaves_the_screen_dark(tmp_path, monkeypatch, gate, wakes):
+    host = _locked_host(tmp_path, monkeypatch, OTHER_VOICE)
     assert host._speaker_turn(np.zeros(3 * va.SAMPLE_RATE, np.float32), "hello there") == ""
     assert wakes == []
 
 
 def test_an_unlock_attempt_is_still_an_attempt(tmp_path, monkeypatch, gate, wakes):
-    host, flag = _overlay_host(tmp_path, monkeypatch, USER_VOICE)
-    flag.touch()
+    host = _locked_host(tmp_path, monkeypatch, USER_VOICE)
     said = host._speaker_turn(np.zeros(3 * va.SAMPLE_RATE, np.float32), "pepper winter basket bucket")
     assert said == "unlocking" and wakes == []

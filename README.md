@@ -579,8 +579,8 @@ it is the way to find out why some finished turns score "unfinished".
 
 Set `VOICE_ASSISTANT_SMART_TURN=0` to go back to the timeout alone.
 
-**Voice unlock.** `VOICE_ASSISTANT_VOICE_UNLOCK=1` lets you unlock hyprlock by
-voice (`voiceprint.py`). The lock screen shows a random four-word phrase. Saying
+**Voice unlock.** On by default (`VOICE_ASSISTANT_VOICE_UNLOCK=0` turns it
+off), it lets you unlock hyprlock by voice (`voiceprint.py`). The lock screen shows a random four-word phrase. Saying
 it unlocks the screen only if the words match and the voice matches yours. The
 voiceprint is learned from your ordinary turns while the screen is unlocked:
 speaker embeddings from a 26 MB WeSpeaker model, downloaded on first use. It
@@ -594,9 +594,13 @@ voice that isn't yours, voice unlock is off until that lock ends. Every attempt
 is logged with its score. While the screen is locked, nothing else gets
 through: anything that isn't close to the phrase on screen (saying "unlock"
 alone is not) is dropped without a sound and never reaches a model, and that
-holds even if the voiceprint model fails to load. To set up the lock screen, install
-`contrib/voice-unlock/voice-unlock-phrase` in `~/.local/bin` and add a hyprlock
-label with `text = cmd[update:1000] ~/.local/bin/voice-unlock-phrase`. Treat
+holds even if the voiceprint model fails to load. While the screen is locked
+and dark, or covered by something drawn over the lock, saying anything in your
+own voice wakes it so you can read the phrase; another voice leaves it dark.
+`setup.sh` installs `contrib/voice-unlock/voice-unlock-phrase` in
+`~/.local/bin`; the lock screen shows it with a hyprlock label,
+`text = cmd[update:1000] ~/.local/bin/voice-unlock-phrase` (the Ubuntu
+desktop setup's `hyprlock.conf` has one). Treat
 it as a convenience at home, not security: a convincing clone of your voice
 reading the phrase would pass. To start the voiceprint over, delete
 `voiceprint.npz`.
@@ -609,8 +613,8 @@ or by saying **"only listen to me"** / **"listen to everyone"** (with it on,
 only you can turn it off). It starts from `VOICE_ASSISTANT_VOICE_ONLY` (default
 `0`) and each toggle writes its choice back to the env file, so it survives a
 restart. It uses the same voiceprint as voice unlock and loads it whenever
-either is on, but it does not need voice unlock: that stays off unless you set
-it. Until the voiceprint is ready (8 turns), voice-only lets everything
+either is on, but it does not need voice unlock, which has its own setting.
+Until the voiceprint is ready (8 turns), voice-only lets everything
 through and keeps learning, and says so when you turn it on; after that only
 turns that pass are learned from. A turn passes at a score of 0.45
 (`VOICE_ASSISTANT_VOICE_ONLY_THRESHOLD`), lower than the unlock's 0.6 because
@@ -1555,8 +1559,8 @@ win over both.
 | `VOICE_ASSISTANT_TTS_STREAM` | `1` | play audio as it is decoded (Pocket) rather than per sentence |
 | `VOICE_ASSISTANT_TTS_TAIL_GATE` | `0.35` | silence held after playback before the mic is trusted |
 | `VOICE_ASSISTANT_LISTEN_CHIME` | `1` | chime when the mic goes live again after a reply |
-| `VOICE_ASSISTANT_WAKE_SCREEN` | `1` | voice mode coming on and hearing speech end the screensaver and wake the screen, like a mouse nudge (Shift via `wtype` on Hyprland/Sway, Mutter idle reset on GNOME); a lock screen stays locked. With voice-only judging, or locked with voice unlock on, a turn wakes it only once it gets through, so a TV cannot keep the machine from locking |
-| `VOICE_ASSISTANT_VOICE_UNLOCK` | `0` | unlock hyprlock by saying the phrase it shows, in your voice (see Voice unlock) |
+| `VOICE_ASSISTANT_WAKE_SCREEN` | `1` | voice mode coming on and hearing speech end the screensaver and wake the screen, like a mouse nudge (Shift via `wtype` on Hyprland/Sway, Mutter idle reset on GNOME); a lock screen stays locked. With voice-only judging, or locked with voice unlock on, a turn wakes it only once it gets through (locked: once it is in your voice), so a TV cannot keep the machine from locking or the locked screen lit |
+| `VOICE_ASSISTANT_VOICE_UNLOCK` | `1` | unlock hyprlock by saying the phrase it shows, in your voice (see Voice unlock) |
 | `VOICE_ASSISTANT_VOICE_UNLOCK_THRESHOLD` / `_ATTEMPTS` | `0.6` / `5` | voice score needed (same speaker about 0.7–0.85), tries in a voice that isn't yours before voice unlock turns off for that lock |
 | `VOICE_ASSISTANT_VOICEPRINT_MIN` / `_SAMPLES` | `8` / `20` | turns before voice unlock is ready, and before it stops learning |
 | `VOICE_ASSISTANT_VOICE_ONLY` | `0` | ignore every voice but yours (see Voice-only); toggles write it back |
