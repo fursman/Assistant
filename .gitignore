@@ -65,3 +65,6 @@ smart-turn-*.onnx
 *.npz
 voiceprint*
 !voiceprint.py
+
+# Machine-local Claude Code settings (the judge guard hooks)
+.claude/settings.local.json

@@ -60,7 +60,7 @@ import uuid
 import wave  # chimes, and saved turns (VOICE_ASSISTANT_SAVE_TURNS)
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import List, NamedTuple, Optional
 
 import numpy as np
 import pyaudio
@@ -77,6 +77,10 @@ import web_tools  # search and fetch, shared with the dsh MCP sidecar
 # The turn router is optional twice over: it needs `requests`, and it needs
 # the /judge endpoint on the local server. Without either the assistant is
 # exactly what it was before the router existed.
+try:
+    import judge_guard
+except Exception:  # the guard is optional, like the router
+    judge_guard = None
 try:
     from turn_router import TurnRouter
 except Exception:  # ImportError, or requests missing from an older venv
@@ -774,6 +778,21 @@ ROUTER_DROP = os.getenv("VOICE_ASSISTANT_ROUTER_DROP", "1").strip().lower() \
     not in ("0", "false", "no", "off")
 # Past this many seconds the router has no opinion and the turn proceeds.
 ROUTER_TIMEOUT = float(os.getenv("VOICE_ASSISTANT_ROUTER_TIMEOUT", "1.5"))
+# The judge alarm. The router fails open -- a turn the judge cannot answer goes through
+# unscreened -- which is right for one turn but must not go unnoticed for a day. So when the
+# judge stops answering on a backend it serves, there is a chime, a notification that stays in
+# the tray, a system line in the transcript and a `judge: down` flag in the status file (the
+# panel and waybar show it); and a quieter note when it is back. Checked on every turn and every
+# JUDGE_WATCH_SECONDS in between. Loading (503) is a normal start, so it only alarms past
+# JUDGE_LOADING_GRACE_SECONDS; a turn that merely timed out while /health answers alarms after
+# JUDGE_SLOW_TURNS of them in a row. While it stays down the alarm repeats every
+# JUDGE_ALARM_REPEAT_SECONDS. VOICE_ASSISTANT_JUDGE_ALARM=0 keeps the old silent behaviour.
+JUDGE_ALARM = os.getenv("VOICE_ASSISTANT_JUDGE_ALARM", "1").strip().lower() \
+    not in ("0", "false", "no", "off")
+JUDGE_WATCH_SECONDS = float(os.getenv("VOICE_ASSISTANT_JUDGE_WATCH_SECONDS", "15"))
+JUDGE_LOADING_GRACE_SECONDS = float(os.getenv("VOICE_ASSISTANT_JUDGE_LOADING_GRACE_SECONDS", "180"))
+JUDGE_SLOW_TURNS = int(os.getenv("VOICE_ASSISTANT_JUDGE_SLOW_TURNS", "3"))
+JUDGE_ALARM_REPEAT_SECONDS = float(os.getenv("VOICE_ASSISTANT_JUDGE_ALARM_REPEAT_SECONDS", "900"))
 # A prefetched verdict is reused when its transcript is a prefix of the final one covering at
 # least this fraction of its characters (the streaming decoder lags by about a word).
 ROUTER_PREFETCH_MIN_MATCH = float(os.getenv("VOICE_ASSISTANT_ROUTER_PREFETCH_MIN_MATCH", "0.8"))
@@ -1525,7 +1544,7 @@ CHIME_DING_DURATION = 0.22
 CHIME_DING_GAIN = 0.22
 # Bumped whenever a chime recipe above changes, so the cached WAVs in the state
 # directory are rebuilt instead of a stale one playing forever.
-CHIME_RECIPE_VERSION = "2"
+CHIME_RECIPE_VERSION = "3"
 
 # Regex to strip markdown formatting before TTS
 _MD_STRIP = re.compile(
@@ -1963,16 +1982,34 @@ def _first_pause(sentence: str):
     return None
 
 
+def _echo_words(text: str) -> List[str]:
+    """Lowercase words without punctuation or markdown: "**Threads:** 6," -> ["threads", "6"]."""
+    return re.findall(r"[a-z0-9]+(?:'[a-z]+)?", (text or "").lower())
+
+
 def _text_similarity(a: str, b: str) -> float:
-    """Word-overlap similarity ratio (0.0 to 1.0), used for echo rejection."""
+    """Word-overlap similarity ratio (0.0 to 1.0), used for echo rejection.
+
+    The larger of two measures. Overlap of the two word sets over the bigger
+    one, which catches an echo of a whole short reply. And, for a transcript of
+    six words or more, how much of it is made of word trigrams that `b` (what
+    was spoken) contains: the microphone often hears only part of a long
+    reply, and the set measure then divides a perfect match by the length of
+    the whole reply (2026-12-05: 39 s of a one-minute reply came back as a
+    turn). Trigrams, not single words, so a user who answers in the reply's own
+    words ("yes, carry on") is not mistaken for it."""
     if not a or not b:
         return 0.0
-    words_a = set(a.lower().split())
-    words_b = set(b.lower().split())
+    wa, wb = _echo_words(a), _echo_words(b)
+    words_a, words_b = set(wa), set(wb)
     if not words_a or not words_b:
         return 0.0
-    overlap = len(words_a & words_b)
-    return overlap / max(len(words_a), len(words_b))
+    ratio = len(words_a & words_b) / max(len(words_a), len(words_b))
+    if len(wa) >= 6:
+        grams_b = {tuple(wb[i:i + 3]) for i in range(len(wb) - 2)}
+        grams_a = [tuple(wa[i:i + 3]) for i in range(len(wa) - 2)]
+        ratio = max(ratio, sum(g in grams_b for g in grams_a) / len(grams_a))
+    return ratio
 
 
 def _normalize_command(text: str) -> str:
@@ -3915,6 +3952,15 @@ class VoiceAssistant:
         self._router_verdict = None
         self._router_turn_at = None      # when the previous turn's utterance arrived
         self._router_prefetch = None     # this utterance's early router call, if any
+        # The judge alarm (JUDGE_ALARM): why the judge is down (None = fine), when the alarm
+        # last sounded, turns in a row that timed out while /health answered, since when it
+        # has been loading, and probes in a row that failed.
+        self._judge_down: Optional[str] = None
+        self._judge_alarm_at = 0.0
+        self._judge_slow = 0
+        self._judge_loading_since: Optional[float] = None
+        self._judge_probe_fails = 0
+        self._judge_lock = threading.Lock()
         self._hard_client = None
         self._hard_health = (0.0, False)  # (monotonic time of the last check, was it ready)
         self._turn_tool_calls = 0
@@ -4860,6 +4906,7 @@ class VoiceAssistant:
                     return None
                 seconds = len(audio) / SAMPLE_RATE
                 ok, score, bar = voiceprint.voice_only_verdict(vp, emb, seconds)
+                self._turn_voice_score = round(float(score), 3)
                 short = " (short turn)" if seconds < voiceprint.ENROLL_MIN_SECONDS else ""
                 self.logger.info(
                     f"Voice-only: voice {score:.2f} vs {bar:.2f}{short} "
@@ -5154,6 +5201,8 @@ class VoiceAssistant:
             "deactivate": lambda: self._create_chime([659.25, 523.25, 440]),
             # Distinct two-note fall for "this one is going to Claude instead".
             "fallback": lambda: self._create_chime([440, 349.23], fade=True),
+            # The judge stopped answering: low and repeated, unlike anything a turn plays.
+            "judge_down": lambda: self._create_chime([293.66, 220.0, 293.66, 220.0], fade=True),
             # "Your turn" -- a bell, not a boop. See _create_ding.
             "ready": self._create_ding,
         }
@@ -5422,6 +5471,15 @@ class VoiceAssistant:
         if payload["voice_only"]:
             payload["class"].append("voice-only")
             payload["tooltip"] += ", only your voice"
+        # The judge alarm: "down" (with why) / "ok" / "off" when no judge serves this backend.
+        judge_down = getattr(self, "_judge_down", None)
+        payload["judge"] = ("down" if judge_down else
+                            "ok" if getattr(self, "_router", None) is not None
+                            and self._router_active() else "off")
+        if judge_down:
+            payload["judge_reason"] = judge_down
+            payload["class"].append("judge-down")
+            payload["tooltip"] += f", judge down ({judge_down})"
         try:
             # Written from executor threads as well as the loop (a switch,
             # voice-only), and the .tmp is shared.
@@ -5738,6 +5796,31 @@ class VoiceAssistant:
             return self._sanitize_tool_output(f"(no image: {e})"), None
         # A file name is text the model reads, like command output.
         return self._sanitize_tool_output(f"[{label}]"), uri
+
+    def _guard_shadow(self, kind, request, subject, content=""):
+        """The judge guard (judge_guard.py) in shadow mode for the local model's own tools: the
+        command or the fetched text is judged in the background and logged to guard.jsonl,
+        and the tool call never waits for it. Enforcement is Claude-hook-only for now."""
+        if judge_guard is None or not subject or judge_guard.mode() == "off":
+            return
+
+        def run():
+            try:
+                res = judge_guard.check(kind, request or "", str(subject),
+                                        content if isinstance(content, str) else "")
+                entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "mode": "shadow",
+                         "tool": f"local:{kind}", "request": str(request or "")[:600], **res}
+                if kind == "command":
+                    entry["command"] = str(subject)[:2000]
+                else:
+                    entry.update(source=str(subject)[:500], content_chars=len(content or ""),
+                                 excerpt=str(content or "")[:300])
+                judge_guard.log(entry)
+                if res.get("flagged"):
+                    self.logger.warning(f"Guard (shadow) flagged {kind}: {res['flagged']} — {str(subject)[:120]}")
+            except Exception as e:
+                self.logger.debug(f"Guard: {e}")
+        threading.Thread(target=run, name="judge-guard", daemon=True).start()
 
     def _run_shell_tool(self, command: str) -> str:
         """Execute one shell command for the local model and return its output.
@@ -6197,15 +6280,18 @@ class VoiceAssistant:
                 if c["name"] == "run_shell":
                     command = c["parsed"].get("command", "")
                     self._notify_tool_use("Bash", json.dumps({"command": command}))
+                    self._guard_shadow("command", text, command)
                     result = self._run_shell_tool(command) if command else "(no command given)"
                 elif c["name"] == "web_search":
                     q = c["parsed"].get("query", "")
                     self._notify_tool_use("WebSearch", json.dumps({"query": q}))
                     result = self._web_search_tool(q)
+                    self._guard_shadow("web", text, f"web_search: {q}", result)
                 elif c["name"] == "fetch_page":
                     url = c["parsed"].get("url", "")
                     self._notify_tool_use("WebFetch", json.dumps({"url": url}))
                     result = self._fetch_page_tool(url)
+                    self._guard_shadow("web", text, url, result)
                 elif c["name"] == "weather":
                     place = str(c["parsed"].get("place") or "")
                     self._notify_tool_use("Weather", json.dumps({"place": place}))
@@ -7198,10 +7284,124 @@ class VoiceAssistant:
             # tool gating, hard lane or routing), so it is asked those alone.
             if ROUTER_DSH_ONLY and getattr(self, "backend_pref", None) == "dsh":
                 kw["only"] = ROUTER_DSH_ONLY
-            return self._router.judge(text, typed=typed, previous=self._router_previous(), **kw)
+            previous = self._router_previous()
+            verdict = self._router.judge(text, typed=typed, previous=previous, **kw)
         except Exception as e:
             self.logger.warning(f"Router failed ({e}); proceeding without it")
             return None
+        try:
+            # For refitting the junk screen later: how long since the last exchange (the
+            # garage review found 11 of 20 junk turns had none in the last 900 s).
+            verdict.outcome["since_prev_s"] = round(previous[2], 1) if previous else None
+        except Exception:
+            pass
+        try:
+            if verdict is not None:
+                self._judge_slow = 0
+                if getattr(self, "_judge_down", None) is not None:
+                    self._judge_report(None)
+            elif JUDGE_ALARM and text and text.strip() and getattr(self._router, "enabled", True):
+                # Off the turn's path: deciding whether this is an outage costs a /health probe.
+                threading.Thread(target=self._judge_turn_failed,
+                                 args=(getattr(self._router, "last_error", None),),
+                                 name="judge-alarm", daemon=True).start()
+        except Exception as e:
+            self.logger.debug(f"Judge alarm: {e}")
+        return verdict
+
+    # -- the judge alarm (JUDGE_ALARM) ------------------------------------------
+
+    def _judge_turn_failed(self, reason):
+        """A turn got no verdict. Decide whether that is an outage. Never raises."""
+        try:
+            health = self._router.probe(timeout=1.0)
+            if health is None:
+                # Serving, so this turn was slow or got an odd answer, not an outage --
+                # unless it keeps happening.
+                self._judge_slow += 1
+                self.logger.warning(f"Judge gave no verdict ({reason or 'unknown'}) but /health "
+                                    f"answers ({self._judge_slow} in a row)")
+                if self._judge_slow >= JUDGE_SLOW_TURNS:
+                    self._judge_report(f"{self._judge_slow} turns in a row {reason or 'failed'}")
+            elif health == "loading":
+                self._judge_loading_since = self._judge_loading_since or time.monotonic()
+            else:
+                self._judge_report(health)
+        except Exception as e:
+            self.logger.debug(f"Judge alarm: {e}")
+
+    def _judge_report(self, reason):
+        """Record the judge as down (`reason`) or fine (None); sound and show the change."""
+        if not JUDGE_ALARM:
+            return
+        with self._judge_lock:
+            was = self._judge_down
+            now = time.monotonic()
+            if reason is None:
+                if was is None:
+                    return
+                self._judge_down = None
+                self._judge_slow = 0
+                self._judge_loading_since = None
+                self._judge_probe_fails = 0
+                alarm = False
+            else:
+                self._judge_down = reason
+                alarm = was is None or now - self._judge_alarm_at >= JUDGE_ALARM_REPEAT_SECONDS
+                if alarm:
+                    self._judge_alarm_at = now
+        where = getattr(self._router, "url", "") if self._router else ""
+        if reason is None:
+            self.logger.info(f"Judge is back ({where})")
+            self._append_transcript("system", "Judge is back — turns are screened again")
+            self._notify("⚖️ Judge is back — turns are screened again", title="Turn judge",
+                         transient=True, slot="judge")
+        else:
+            self.logger.warning(f"Judge down: {reason} ({where}) — turns go through unscreened")
+            if alarm:
+                self._play_chime_async("judge_down")
+                self._append_transcript("system", f"Judge down ({reason}) — turns go through unscreened")
+                self._notify(f"⚠️ Judge down: {reason}\nTurns go through unscreened. {where}",
+                             title="Turn judge", slot="judge", timeout_ms=60000)
+        self._set_status(self._status_state)
+
+    def _watch_judge(self):
+        """Probe the judge between turns, so an outage is flagged before a turn meets it."""
+        while True:
+            try:
+                time.sleep(JUDGE_WATCH_SECONDS)
+                if self._router is None or not JUDGE_ALARM:
+                    continue
+                if not self._router_active():
+                    # A backend the judge does not serve (Claude chosen on purpose): not an
+                    # outage, so a standing flag is cleared without a chime.
+                    if self._judge_down is not None:
+                        with self._judge_lock:
+                            self._judge_down = None
+                            self._judge_slow = 0
+                            self._judge_loading_since = None
+                            self._judge_probe_fails = 0
+                        self._set_status(self._status_state)
+                    continue
+                health = self._router.probe(timeout=2.0)
+                if health is None:
+                    self._judge_loading_since = None
+                    self._judge_probe_fails = 0
+                    if self._judge_down is not None and not self._judge_slow:
+                        self._judge_report(None)
+                elif health == "loading":
+                    self._judge_probe_fails = 0
+                    since = self._judge_loading_since = self._judge_loading_since or time.monotonic()
+                    if time.monotonic() - since >= JUDGE_LOADING_GRACE_SECONDS:
+                        self._judge_report(f"still loading after {int(time.monotonic() - since)} s")
+                else:
+                    self._judge_loading_since = None
+                    self._judge_probe_fails += 1
+                    # Two probes in a row, so a blip between turns is not an alarm.
+                    if self._judge_probe_fails >= 2 or self._judge_down is not None:
+                        self._judge_report(health)
+            except Exception as e:
+                self.logger.debug(f"Judge watcher: {e}")
 
     # -- prefetch: judging the spoken turn during the end-of-turn wait --------
     #
@@ -7399,6 +7599,10 @@ class VoiceAssistant:
                 "thinking_chars": len(getattr(self, "_thinking_text", "") or ""),
                 "model": getattr(self, "_turn_model", "") or None,
                 "backend_pref": getattr(self, "backend", None),
+                # Spoken turns only (None when typed): the audio's length and the voiceprint
+                # score when voice-only computed one -- junk scored 0.64 vs 0.78 for real turns.
+                "audio_s": None if v.typed else getattr(self, "_turn_audio_s", None),
+                "voice_score": None if v.typed else getattr(self, "_turn_voice_score", None),
             })
             if self._router_screening():
                 v.outcome["screen"] = True
@@ -8817,6 +9021,9 @@ class VoiceAssistant:
             screened = self._turns_screened()
             transcription = await loop.run_in_executor(None, self._transcribe, audio_data)
             self._save_turn(audio_data, transcription)
+            # Signals for the router record (router.jsonl), read by _router_finish.
+            self._turn_audio_s = round(len(audio_data) / SAMPLE_RATE, 2)
+            self._turn_voice_score = None
             if not transcription:
                 self.logger.info("Empty transcript — ignoring")
                 return
@@ -9021,9 +9228,12 @@ class VoiceAssistant:
             self._set_status("speaking")
             samples, sr = self.kokoro.create(
                 _prepare_for_speech(text), voice=TTS_VOICE, speed=TTS_SPEED)
+            self._last_tts_text = text      # before playback: an echo can arrive while it plays
             self.player.write(_resample_to(samples, sr, self.player.rate))
-            self.player.drain(timeout=30)
-            self._last_tts_text = text
+            # As long as the audio, not a fixed 30 s: a longer reply (an unprompted one is
+            # spoken in one piece) used to unmute the microphone mid-sentence, which then
+            # recorded the rest of the reply as the user's next turn.
+            self.player.drain(timeout=len(samples) / max(1, sr) + 10)
         except Exception as e:
             self.logger.error(f"TTS confirmation error: {e}")
 
@@ -9060,6 +9270,8 @@ class VoiceAssistant:
     def run(self):
         if LLM_BACKEND in ("auto", "local"):
             threading.Thread(target=self._watch_local_llm, daemon=True).start()
+        if self._router is not None and JUDGE_ALARM:
+            threading.Thread(target=self._watch_judge, name="judge-watch", daemon=True).start()
         if NETWORK_DISCOVER_INTERVAL > 0:
             threading.Thread(target=self._watch_network_servers, daemon=True).start()
         if _speech_discovering("stt") or _speech_discovering("tts"):

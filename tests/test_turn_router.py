@@ -26,6 +26,15 @@ SYSTEMONE_CAL = Path.home() / "Claude/system-one/data/router_calibration.json"
 SYSTEMONE_DATA = Path.home() / "Claude/system-one/systemone/data.py"
 
 
+@pytest.fixture(autouse=True)
+def _no_machine_thresholds(monkeypatch):
+    """The tests assume the shipped thresholds. A machine's own (exported by the
+    service's env file, and so by any shell it starts) would move every boundary
+    the tests check; the tests that want them set them themselves."""
+    for var in tr.THRESHOLD_ENV.values():
+        monkeypatch.delenv(var, raising=False)
+
+
 # --- a stand-in /judge server -------------------------------------------------
 
 class _State:
@@ -558,3 +567,42 @@ def test_judge_without_only_asks_the_whole_rubric(router):
     r.judge("hello")
     _, body = state.requests[-1]
     assert [q["id"] for q in body["questions"]] == QUESTION_IDS
+
+
+# --- why there was no verdict (read by the judge alarm) ---------------------------
+
+def test_last_error_names_each_failure_and_clears_on_success(router):
+    r, state = router
+    state.body = judge_response(r, {})
+    state.status = 503
+    assert r.judge("hello") is None and r.last_error == "loading"
+    state.status = 500
+    assert r.judge("hello") is None and r.last_error == "HTTP 500"
+    state.status = 200
+    state.raw_body = b"not json"
+    assert r.judge("hello") is None and r.last_error == "unusable answer"
+    state.raw_body = None
+    assert r.judge("hello") is not None and r.last_error is None
+
+
+def test_last_error_on_timeout_and_nothing_listening(server, tmp_path):
+    url, state = server
+    r = TurnRouter(url, calibration_path=str(REPO_CAL), timeout=0.2, log_path=tmp_path / "r.jsonl")
+    state.body = judge_response(r, {})
+    state.delay = 0.8
+    assert r.judge("hello") is None and r.last_error == "timed out"
+    gone = TurnRouter("http://127.0.0.1:1/v1", calibration_path=str(REPO_CAL), timeout=0.5,
+                      log_path=tmp_path / "r.jsonl")
+    assert gone.judge("hello") is None and gone.last_error == "not answering"
+
+
+def test_probe_says_why_the_server_is_not_serving(router, tmp_path):
+    r, state = router
+    assert r.probe() is None and r.healthy()
+    state.health = 503
+    assert r.probe() == "loading" and not r.healthy()
+    state.health = 500
+    assert r.probe() == "HTTP 500"
+    gone = TurnRouter("http://127.0.0.1:1/v1", calibration_path=str(REPO_CAL),
+                      log_path=tmp_path / "r.jsonl")
+    assert gone.probe() == "not answering"

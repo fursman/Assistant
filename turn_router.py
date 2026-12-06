@@ -316,6 +316,9 @@ class TurnRouter:
                  enabled: bool = True, log_path: Optional[Path] = None, logger=None):
         self.url = judge_url(url)
         self.health_url = self.url[: -len("/judge")] + "/health"
+        # Why the last judge() call gave no verdict ("timed out", "not answering", "loading",
+        # "HTTP <code>", "unusable answer"); None after one that did. Read by the alarm.
+        self.last_error: Optional[str] = None
         self.timeout = float(timeout)
         self.enabled = bool(enabled)
         self.log_path = Path(log_path) if log_path is not None else ROUTER_LOG
@@ -380,10 +383,21 @@ class TurnRouter:
 
     # -- the call --------------------------------------------------------------
     def healthy(self, timeout: float = 0.5) -> bool:
+        return self.probe(timeout) is None
+
+    def probe(self, timeout: float = 1.0) -> Optional[str]:
+        """None when the judge's server is serving; otherwise why not, in a few
+        words: "loading" (503 while the weights come in), "not answering",
+        "timed out" or "HTTP <code>"."""
         try:
-            return self.session.get(self.health_url, timeout=timeout).status_code == 200
+            code = self.session.get(self.health_url, timeout=timeout).status_code
+        except requests.Timeout:
+            return "timed out"
         except requests.RequestException:
-            return False
+            return "not answering"
+        if code == 200:
+            return None
+        return "loading" if code == 503 else f"HTTP {code}"
 
     def request_body(self, text: str, typed: bool = False,
                      previous: Optional[Tuple[str, str, float]] = None,
@@ -416,19 +430,27 @@ class TurnRouter:
         t0 = time.monotonic()
         try:
             r = self.session.post(self.url, json=body, timeout=self.timeout if timeout is None else timeout)
+        except requests.Timeout as e:
+            self.last_error = "timed out"
+            self._debug(f"router: no answer from {self.url} ({e.__class__.__name__})")
+            return None
         except requests.RequestException as e:
+            self.last_error = "not answering"
             self._debug(f"router: no answer from {self.url} ({e.__class__.__name__})")
             return None
         latency_ms = (time.monotonic() - t0) * 1000.0
         if r.status_code != 200:
+            self.last_error = "loading" if r.status_code == 503 else f"HTTP {r.status_code}"
             self._debug(f"router: {self.url} answered {r.status_code}")
             return None
         try:
             data = r.json()
             probs, raw, mass = self._parse(data, [q["id"] for q in body["questions"]])
         except Exception as e:
+            self.last_error = "unusable answer"
             self._debug(f"router: unusable answer ({e.__class__.__name__}: {e})")
             return None
+        self.last_error = None
         timings = data.get("timings") if isinstance(data.get("timings"), dict) else {}
         server_ms = timings.get("total_ms")
         return Verdict(text=text.strip(), typed=bool(typed), context=body["context"],

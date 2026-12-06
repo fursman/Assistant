@@ -97,9 +97,14 @@ def render(cols, rows):
     left_col  = f"{B}{MAGENTA}Assistant{R} {D}·{R} {colour}{state}{R}"
     right_col = f"{WHITE}{ident}{R}" + (f" {D}·{R} {YELLOW}{effort}{R}" if effort else "")
 
+    # The judge alarm (voice_assistant.py, JUDGE_ALARM): a standing warning under the header.
+    alert = ""
+    if status.get("judge") == "down":
+        alert = (f"  {ORANGE}{B}⚠ judge down{R} {ORANGE}({status.get('judge_reason', '?')})"
+                 f" {D}— turns go through unscreened{R}")
     head = [
         "  " + left_col + " " * pad + right_col,
-        "",
+        alert,
         f"{GREY}  {'─' * (cols - 2)}{R}",
     ]
 
