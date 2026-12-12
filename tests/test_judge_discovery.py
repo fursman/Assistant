@@ -94,7 +94,7 @@ class _InlineThread:
 
 
 @pytest.fixture
-def host(monkeypatch):
+def host(monkeypatch, tmp_path):
     monkeypatch.setattr(va, "JUDGE_ALARM", True)
     monkeypatch.setattr(va, "ROUTER_DISCOVER", True)
     monkeypatch.setattr(va, "ROUTER_URL", HOME)
@@ -108,6 +108,7 @@ def host(monkeypatch):
         h.asked.append(url)
         return turn_router.judge_url(url) in {turn_router.judge_url(u) for u in h.judges}
     monkeypatch.setattr(turn_router, "has_judge", has_judge)
+    monkeypatch.setattr(va.judge_guard, "JUDGE_URL_FILE", tmp_path / "judge-url")
     return h
 
 
@@ -187,3 +188,18 @@ def test_has_judge_wants_a_real_answer():
     assert not turn_router.has_judge("http://h:8081", session=S(R(503, {"error": {}})))   # loading
     assert not turn_router.has_judge("http://h:8081", session=S(R(200, {"questions": []})))
     assert not turn_router.has_judge("http://h:8081", session=S(OSError("refused")))
+
+
+def test_the_guard_asks_the_judge_the_assistant_found(host, monkeypatch):
+    guard = va.judge_guard
+    monkeypatch.delenv("VOICE_ASSISTANT_ROUTER_URL", raising=False)
+    monkeypatch.delenv("VOICE_ASSISTANT_LOCAL_URL", raising=False)
+    monkeypatch.setattr(guard, "ENV_FILE", guard.JUDGE_URL_FILE.with_name("no-env"))
+    assert guard.judge_url() == "http://127.0.0.1:8081/v1"        # nothing found yet
+    host.judges = {TOWER.url}
+    host._judge_find()
+    assert guard.judge_url() == "http://10.0.0.7:8081/judge"
+    monkeypatch.setenv("VOICE_ASSISTANT_ROUTER_URL", "http://named:8080")   # a named judge wins
+    assert guard.judge_url() == "http://named:8080"
+    monkeypatch.setenv("VOICE_ASSISTANT_ROUTER_URL", "auto")
+    assert guard.judge_url() == "http://10.0.0.7:8081/judge"

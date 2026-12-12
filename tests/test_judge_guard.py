@@ -126,3 +126,12 @@ def test_hook_enforce_warns_on_flagged_web_content_and_taints_the_turn(tmp_path,
 
 def test_off_does_nothing(tmp_path):
     assert jg.hook(_event(tmp_path), guard_mode="off") is None and not jg.GUARD_LOG.exists()
+
+
+def test_last_user_request_skips_what_the_harness_said_in_the_users_place(tmp_path):
+    path = tmp_path / "t.jsonl"
+    path.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "user", "message": {"content": "turn the screensaver back on"}},
+        {"type": "user", "isMeta": True, "message": {"content": [{"type": "text", "text": "# A skill's instructions"}]}},
+    ]))
+    assert jg.last_user_request(path) == "turn the screensaver back on"

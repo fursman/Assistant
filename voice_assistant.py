@@ -7356,6 +7356,7 @@ class VoiceAssistant:
                     self._router.retarget(url)
                     self.logger.info(f"Turn judge: {url}" + (f" ({model})" if model else "")
                                      + f", found on the LAN (was {was})")
+                self._judge_note(url)
                 return url
             return None
         except Exception as e:
@@ -7363,6 +7364,21 @@ class VoiceAssistant:
             return None
         finally:
             self._judge_search_lock.release()
+
+    @staticmethod
+    def _judge_note(url):
+        """Leave the judge in use where judge_guard.py's hook can read it: that is a new
+        process on every tool call and cannot look for a judge itself."""
+        try:
+            path = judge_guard.JUDGE_URL_FILE
+            if path.exists() and path.read_text().strip() == url:
+                return
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(url + "\n")
+            tmp.replace(path)
+        except Exception:
+            pass
 
     def _judge_find_another(self):
         """The judge in use stopped answering: look for one, the LAN scanned afresh, unless

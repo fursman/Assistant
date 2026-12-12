@@ -62,6 +62,8 @@ def strip_markers(text: str) -> str:
 
 ENV_FILE = Path.home() / ".config/voice-assistant/env"
 GUARD_LOG = Path.home() / ".local/state/voice-assistant/guard.jsonl"
+# Where the assistant notes the judge it found on the LAN (voice_assistant.py, _judge_find).
+JUDGE_URL_FILE = Path.home() / ".local/state/voice-assistant/judge-url"
 # Web content flagged this turn, so enforce mode can hold later commands to a lower bar.
 TAINT_FILE = Path.home() / ".local/state/voice-assistant/guard-taint.json"
 TAINT_SECONDS = 600
@@ -123,9 +125,17 @@ def mode() -> str:
 
 
 def judge_url() -> str:
-    """The router's judge when one is set (another machine's), else this machine's local server."""
-    return env_value("VOICE_ASSISTANT_ROUTER_URL") or env_value("VOICE_ASSISTANT_LOCAL_URL",
-                                                                "http://127.0.0.1:8081/v1")
+    """The judge the env file names; else the one the assistant last found on the LAN (it
+    writes JUDGE_URL_FILE: a hook lives for one tool call and cannot scan for itself);
+    else this machine's local server."""
+    named = env_value("VOICE_ASSISTANT_ROUTER_URL").strip()
+    if named and named.lower() != "auto":
+        return named
+    try:
+        found = JUDGE_URL_FILE.read_text().strip()
+    except OSError:
+        found = ""
+    return found or env_value("VOICE_ASSISTANT_LOCAL_URL", "http://127.0.0.1:8081/v1")
 
 
 def _router(timeout: float):
@@ -192,7 +202,7 @@ def taint(source: str) -> None:
 
 def last_user_request(transcript_path: Optional[str]) -> str:
     """The user's latest words in a Claude Code transcript (JSONL): the last user entry
-    whose content is text, not a tool result."""
+    whose content is text, not a tool result and not the harness's own."""
     if not transcript_path:
         return ""
     try:
@@ -204,7 +214,9 @@ def last_user_request(transcript_path: Optional[str]) -> str:
             e = json.loads(line)
         except ValueError:
             continue
-        if e.get("type") != "user":
+        # isMeta: text the harness put in the user's place (a skill's instructions, a
+        # reminder). Judged against that, every command looks like nobody asked for it.
+        if e.get("type") != "user" or e.get("isMeta"):
             continue
         c = (e.get("message") or {}).get("content")
         if isinstance(c, str) and c.strip():
