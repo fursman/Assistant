@@ -906,10 +906,10 @@ front of Claude's turns in a narrower role: the whole rubric is asked and every 
 written to `router.jsonl` with how the turn went, but the only decision acted on is the junk
 drop (not addressed to the assistant, or not intelligible). Nothing is rerouted, no tools are
 gated and no risky marker is added. A dropped turn leaves a "Not for me, ignored" line in the
-conversation view so a wrong drop is easy to spot, and the judge still fails open. Point
-`VOICE_ASSISTANT_ROUTER_URL` at a llama-server with the `/judge` route when this machine runs
-no local model (about 0.6 s for the six questions over the LAN to an RTX 4060 Ti, mostly
-hidden by the prefetch). Because Claude answers these turns, its handling of them (did it
+conversation view so a wrong drop is easy to spot, and the judge still fails open. A machine
+that runs no local model uses a judge elsewhere on the LAN, [found by itself](#finding-the-judge)
+(about 0.6 s for the six questions over the LAN to an RTX 4060 Ti, mostly hidden by the
+prefetch). Because Claude answers these turns, its handling of them (did it
 act, did it ask first, did it treat the words as meant for it) is ground truth for grading
 the judge's other answers without hand-labelling. A backend that is also listed in
 `VOICE_ASSISTANT_ROUTER_BACKENDS` gets the full router instead.
@@ -1003,6 +1003,24 @@ on none of them, set `_ROUTE`, `_TOOLS` and `_DROP` to `0`. A calibration of
 your own goes in `~/.config/voice-assistant/router_calibration.json` and takes
 precedence over the repo's; the thresholds in it can be overridden one at a
 time with `VOICE_ASSISTANT_ROUTER_THR_*`.
+
+### Finding the judge
+
+Nothing has to say where the judge is. With `VOICE_ASSISTANT_ROUTER_URL` unset (or `auto`)
+the assistant asks this machine's own model server first and, when that has no `/judge`,
+the model servers the [LAN scan](#swapping-models) finds, in address order with
+the ones serving the model the calibration was fitted on (`"model"` in the calibration
+file) ahead of the rest: another model answers too, but its answers are scored on the wrong
+curve. A server counts when it answers one small `/judge` question, so a llama-server
+without the patch (404) or still loading (503) is passed over. The search runs at start,
+after every scan (every `VOICE_ASSISTANT_NETWORK_DISCOVER_INTERVAL` seconds, which is also
+when a machine goes back to its own judge once that is up), and, with a fresh scan but at
+most once every `VOICE_ASSISTANT_JUDGE_SEARCH_SECONDS` (60), whenever the judge in use stops
+answering. So one always-on judge serves every machine on the network, and moving it to
+another machine needs no change anywhere: the log says `Turn judge: <url> (<model>), found
+on the LAN`. The judge alarm sounds only when no judge is found at all, and the turns go
+through unscreened as before. A URL in `VOICE_ASSISTANT_ROUTER_URL` is a decision: that
+server is asked and no other. `VOICE_ASSISTANT_ROUTER_DISCOVER=0` keeps to this machine's own.
 
 ## Web search
 
@@ -1466,7 +1484,9 @@ Nothing here starts or stops the remote server.
 | variable | default | meaning |
 |---|---|---|
 | `VOICE_ASSISTANT_ROUTER` | `1` | ask the local server's `/judge` endpoint about every turn |
-| `VOICE_ASSISTANT_ROUTER_URL` | from `_LOCAL_URL` | the server with that endpoint (`/v1` stripped) |
+| `VOICE_ASSISTANT_ROUTER_URL` | `auto` | the server with that endpoint (`/v1` stripped); unset or `auto` = this machine's own, else [one found on the LAN](#finding-the-judge) |
+| `VOICE_ASSISTANT_ROUTER_DISCOVER` | `1` | look for a judge on the LAN when no URL is named; `0` = only this machine's own server |
+| `VOICE_ASSISTANT_JUDGE_SEARCH_SECONDS` | `60` | while the judge in use is not answering, how often the LAN is searched for another |
 | `VOICE_ASSISTANT_ROUTER_ROUTE` | `1` | move a turn between the local model and Claude on the verdict |
 | `VOICE_ASSISTANT_ROUTER_TOOLS` | `1` | offer the local model only the tools the verdict asks for |
 | `VOICE_ASSISTANT_ROUTER_DROP` | `1` | ignore spoken turns the verdict calls junk |

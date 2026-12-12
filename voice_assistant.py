@@ -82,9 +82,10 @@ try:
 except Exception:  # the guard is optional, like the router
     judge_guard = None
 try:
+    import turn_router
     from turn_router import TurnRouter
 except Exception:  # ImportError, or requests missing from an older venv
-    TurnRouter = None
+    turn_router = TurnRouter = None
 
 # faster-whisper is NOT imported here on purpose: it costs ~4.7 s and ~255 MB
 # of RSS at startup for a fallback the default configuration never takes.
@@ -765,8 +766,20 @@ ROUTER_ENABLED = os.getenv("VOICE_ASSISTANT_ROUTER", "1").strip().lower() \
 # (for collecting full labels on harness turns).
 ROUTER_DSH_ONLY = tuple(q for q in os.getenv(
     "VOICE_ASSISTANT_ROUTER_DSH_QUESTIONS", "addressed,intelligible,risky").replace(" ", "").split(",") if q)
-ROUTER_URL = os.getenv("VOICE_ASSISTANT_ROUTER_URL", "").strip() \
-    or re.sub(r"/v1/?$", "", LOCAL_LLM_URL.rstrip("/"))
+# VOICE_ASSISTANT_ROUTER_URL names one and only that one is asked. Unset (or "auto") the judge
+# is looked for: this machine's own server first, then the model servers the LAN scan finds
+# (NETWORK_DISCOVER_*), the ones serving the model the calibration was fitted on ahead of the
+# rest. It is looked for at start, after every scan and, at most once every
+# JUDGE_SEARCH_SECONDS, whenever the one in use stops answering, so a judge that moves to
+# another machine is followed without touching this file. The alarm below only sounds when
+# none is found. VOICE_ASSISTANT_ROUTER_DISCOVER=0 asks this machine's own server and no other.
+_ROUTER_URL_SETTING = os.getenv("VOICE_ASSISTANT_ROUTER_URL", "").strip()
+ROUTER_URL_PINNED = _ROUTER_URL_SETTING.lower() not in ("", "auto")
+ROUTER_URL = _ROUTER_URL_SETTING if ROUTER_URL_PINNED \
+    else re.sub(r"/v1/?$", "", LOCAL_LLM_URL.rstrip("/"))
+ROUTER_DISCOVER = not ROUTER_URL_PINNED and os.getenv(
+    "VOICE_ASSISTANT_ROUTER_DISCOVER", "1").strip().lower() not in ("0", "false", "no", "off")
+JUDGE_SEARCH_SECONDS = float(os.getenv("VOICE_ASSISTANT_JUDGE_SEARCH_SECONDS", "60"))
 # Move a turn between the local model and Claude on the verdict.
 ROUTER_ROUTE = os.getenv("VOICE_ASSISTANT_ROUTER_ROUTE", "1").strip().lower() \
     not in ("0", "false", "no", "off")
@@ -3956,6 +3969,10 @@ class VoiceAssistant:
         self._judge_loading_since: Optional[float] = None
         self._judge_probe_fails = 0
         self._judge_lock = threading.Lock()
+        # Looking for a judge on the LAN (ROUTER_DISCOVER): one search at a time, and when
+        # the last one made because the judge had stopped answering was.
+        self._judge_search_lock = threading.Lock()
+        self._judge_searched_at = 0.0
         self._hard_client = None
         self._hard_health = (0.0, False)  # (monotonic time of the last check, was it ready)
         self._turn_tool_calls = 0
@@ -7228,7 +7245,8 @@ class VoiceAssistant:
             return
         try:
             self._router = TurnRouter(ROUTER_URL, timeout=ROUTER_TIMEOUT, logger=self.logger)
-            self.logger.info(f"Turn router: {self._router.describe()}")
+            self.logger.info(f"Turn router: {self._router.describe()}"
+                             + (" (or a judge found on the LAN)" if ROUTER_DISCOVER else ""))
         except Exception as e:
             self.logger.warning(f"Turn router: {e} — off")
             self._router = None
@@ -7307,6 +7325,56 @@ class VoiceAssistant:
             self.logger.debug(f"Judge alarm: {e}")
         return verdict
 
+    # -- finding a judge on the LAN (ROUTER_DISCOVER) -----------------------------
+
+    def _judge_candidates(self) -> list:
+        """Where a judge may be, best first, as (url, model): this machine's own server,
+        then the LAN's model servers, those serving the model the calibration was fitted
+        on ahead of the rest (another model answers, but is scored on the wrong curve)."""
+        fitted = getattr(self._router, "fitted_model", "")
+        lan = sorted(_DISCOVERED_SERVERS,
+                     key=lambda s: not turn_router.fitted_on(fitted, s.model))
+        return [(ROUTER_URL, "")] + [(s.url, s.model) for s in lan]
+
+    def _judge_find(self, rescan=False):
+        """Move the router to the best judge that answers; its URL, or None when there is
+        none (the router then keeps asking where it was). `rescan` looks at the LAN again
+        first instead of trusting the last scan. Never raises."""
+        if not ROUTER_DISCOVER or self._router is None or turn_router is None:
+            return None
+        if not self._judge_search_lock.acquire(blocking=False):
+            return None                                  # a search is already under way
+        try:
+            if rescan:
+                self._discover_network_servers()
+            for url, model in self._judge_candidates():
+                if not turn_router.has_judge(url):
+                    continue
+                url = turn_router.judge_url(url)
+                if url != self._router.url:
+                    was = self._router.url
+                    self._router.retarget(url)
+                    self.logger.info(f"Turn judge: {url}" + (f" ({model})" if model else "")
+                                     + f", found on the LAN (was {was})")
+                return url
+            return None
+        except Exception as e:
+            self.logger.debug(f"Judge search: {e}")
+            return None
+        finally:
+            self._judge_search_lock.release()
+
+    def _judge_find_another(self):
+        """The judge in use stopped answering: look for one, the LAN scanned afresh, unless
+        that was just done (JUDGE_SEARCH_SECONDS). The new judge's URL, or None."""
+        if not ROUTER_DISCOVER:
+            return None
+        now = time.monotonic()
+        if self._judge_searched_at and now - self._judge_searched_at < JUDGE_SEARCH_SECONDS:
+            return None
+        self._judge_searched_at = now
+        return self._judge_find(rescan=True)
+
     # -- the judge alarm (JUDGE_ALARM) ------------------------------------------
 
     def _judge_turn_failed(self, reason):
@@ -7323,6 +7391,8 @@ class VoiceAssistant:
                     self._judge_report(f"{self._judge_slow} turns in a row {reason or 'failed'}")
             elif health == "loading":
                 self._judge_loading_since = self._judge_loading_since or time.monotonic()
+            elif self._judge_find_another():
+                pass        # another judge took over: the watcher notes it if one was down
             else:
                 self._judge_report(health)
         except Exception as e:
@@ -7359,7 +7429,8 @@ class VoiceAssistant:
             if alarm:
                 self._play_chime_async("judge_down")
                 self._append_transcript("system", f"Judge down ({reason}) — turns go through unscreened")
-                self._notify(f"⚠️ Judge down: {reason}\nTurns go through unscreened. {where}",
+                self._notify(f"⚠️ Judge down: {reason}\nTurns go through unscreened. {where}"
+                             + ("\nNo other judge found on the network." if ROUTER_DISCOVER else ""),
                              title="Turn judge", slot="judge", timeout_ms=60000)
         self._set_status(self._status_state)
 
@@ -7395,9 +7466,13 @@ class VoiceAssistant:
                 else:
                     self._judge_loading_since = None
                     self._judge_probe_fails += 1
-                    # Two probes in a row, so a blip between turns is not an alarm.
+                    # Two probes in a row, so a blip between turns is not an alarm; and not
+                    # an alarm at all when another judge on the LAN takes over.
                     if self._judge_probe_fails >= 2 or self._judge_down is not None:
-                        self._judge_report(health)
+                        if self._judge_find_another():
+                            self._judge_probe_fails = 0
+                        else:
+                            self._judge_report(health)
             except Exception as e:
                 self.logger.debug(f"Judge watcher: {e}")
 
@@ -8380,6 +8455,10 @@ class VoiceAssistant:
         """
         while True:
             ok = self._discover_network_servers()
+            # The judge is looked for among what the scan found: at start, and again after
+            # every scan, so a better one (this machine's own, once it is up) is returned to.
+            if ok and ROUTER_DISCOVER and self._router is not None and self._router_active():
+                self._judge_find()
             # No LAN yet (early in boot, on the move): look again soon.
             self._network_rescan.wait(NETWORK_DISCOVER_INTERVAL if ok
                                       else min(NETWORK_DISCOVER_INTERVAL, 30))

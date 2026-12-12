@@ -126,6 +126,36 @@ def judge_url(url: str) -> str:
     return base + "/judge"
 
 
+def has_judge(url: str, timeout: float = 3.0, session=None) -> bool:
+    """Whether the server at `url` answers a /judge question right now: the route
+    is there and the model is loaded. One yes/no question about two words, so
+    it costs the server a few milliseconds. A llama-server without the patch
+    says 404, one that is loading 503, and no server nothing: all False."""
+    body = {"mode": "chat", "system": "Answer with exactly one word.", "context": "User: hello",
+            "separator": "\n\n", "enable_thinking": False, "top_k": 0,
+            "questions": [{"id": "probe", "text": "Is this a greeting? Answer yes or no.",
+                           "options": list(OPTIONS)}]}
+    try:
+        r = (session or requests).post(judge_url(url), json=body, timeout=timeout)
+        if r.status_code != 200:
+            return False
+        options = r.json()["questions"][0]["options"]
+        return all(isinstance(o.get("logprob"), (int, float)) for o in options) and bool(options)
+    except Exception:
+        return False
+
+
+def _letters(text) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(text or "").lower())
+
+
+def fitted_on(calibration_model: str, served: str) -> bool:
+    """Whether a server's model name ("qwen3.8-27b") is the model a calibration
+    names ("Qwen3.8-27B-UD-IQ4_XS via llama-server /judge")."""
+    served = _letters(served)
+    return bool(served) and _letters(calibration_model).startswith(served)
+
+
 def strip_markers(text: str) -> str:
     return _MARKER_LINE.sub("", text).strip()
 
@@ -314,8 +344,7 @@ class TurnRouter:
 
     def __init__(self, url: str, calibration_path: Optional[str] = None, timeout: float = 1.5,
                  enabled: bool = True, log_path: Optional[Path] = None, logger=None):
-        self.url = judge_url(url)
-        self.health_url = self.url[: -len("/judge")] + "/health"
+        self.retarget(url)
         # Why the last judge() call gave no verdict ("timed out", "not answering", "loading",
         # "HTTP <code>", "unusable answer"); None after one that did. Read by the alarm.
         self.last_error: Optional[str] = None
@@ -348,6 +377,10 @@ class TurnRouter:
                 self.calibration[qid] = (1.0, 0.0)
         if cal.get("system") and cal["system"] != ROUTER_SYSTEM:
             self._warn("router calibration was fitted with a different system prompt")
+        # The model the fit was made on, as the file words it: another model's answers
+        # are scored with the wrong curve, so a judge found on the LAN is preferred
+        # when it serves this one (fitted_on).
+        self.fitted_model = str(cal.get("model") or "")
         self.thresholds = load_thresholds(cal.get("thresholds"))
         self._questions = [{"id": qid, "text": text, "options": list(OPTIONS)} for qid, text in rubric]
 
@@ -368,6 +401,11 @@ class TurnRouter:
             except (OSError, ValueError) as e:
                 last_err = e
         raise ValueError(f"no usable router calibration ({candidates[-1]}: {last_err})")
+
+    def retarget(self, url: str):
+        """Ask another server from now on (a judge found on the LAN)."""
+        self.url = judge_url(url)
+        self.health_url = self.url[: -len("/judge")] + "/health"
 
     def describe(self) -> str:
         thr = " ".join(f"{k}={v:g}" for k, v in self.thresholds.items())

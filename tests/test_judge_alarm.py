@@ -72,6 +72,8 @@ def host(monkeypatch):
     monkeypatch.setattr(va, "JUDGE_ALARM", True)
     monkeypatch.setattr(va, "JUDGE_SLOW_TURNS", 3)
     monkeypatch.setattr(va, "JUDGE_ALARM_REPEAT_SECONDS", 900)
+    # One named judge, as before there was a search (tests/test_judge_discovery.py has that).
+    monkeypatch.setattr(va, "ROUTER_DISCOVER", False)
     # Run the off-path thread inline so the test sees its effect.
     monkeypatch.setattr(va.threading, "Thread", _InlineThread)
     return Host()
