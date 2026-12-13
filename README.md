@@ -1569,6 +1569,9 @@ win over both.
 | `VOICE_ASSISTANT_TTS_PREBUFFER` | `0.35` | seconds queued before the first word plays |
 | `VOICE_ASSISTANT_TTS_PREBUFFER_WAIT` | `1.2` | deadline on that wait |
 | `VOICE_ASSISTANT_REMOTE_STT` | (unset) | recognition server(s) on the LAN, `host:port`, comma-separated for a pool (see Speech on the LAN); unset = the boards found on the LAN |
+| `VOICE_ASSISTANT_LOCAL_SPEECH` | `1` | `0` = load no recogniser and no voice on this machine: all speech goes to the LAN servers, on every tier. For a machine too small to hold the engines (a 1 GB Raspberry Pi), which is then the microphone, the voice detector and the loudspeaker. With no server answering it hears and says nothing |
+| `VOICE_ASSISTANT_START_ON` | `0` | `1` = voice mode is on as soon as the service is ready, for a machine with no key to press; SIGUSR1 still toggles it |
+| `VOICE_ASSISTANT_MACHINE_NOTES` | `~/.config/voice-assistant/machine-notes.md` | the owner's notes about this machine for the local model, added to its instructions: what is attached and the commands that drive it. Read once at start |
 | `VOICE_ASSISTANT_REMOTE_TTS` | (unset) | synthesis server(s) on the LAN, URLs, comma-separated for a pool; unset = the boards found on the LAN |
 | `VOICE_ASSISTANT_SPEECH_DISCOVER_INTERVAL` | `300` | seconds between looks for speech boards announcing themselves over mDNS (every minute while none is found), for a kind with no list above; `0` = never look |
 | `VOICE_ASSISTANT_REMOTE_TTS_VOICE` | `af_heart` | the synthesis server's own voice name |

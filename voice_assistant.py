@@ -380,6 +380,21 @@ LISTEN_RESUME_CHIME = os.getenv("VOICE_ASSISTANT_LISTEN_CHIME", "1").strip().low
 # working with the network down.
 REMOTE_STT = os.getenv("VOICE_ASSISTANT_REMOTE_STT", "").strip()
 REMOTE_TTS = os.getenv("VOICE_ASSISTANT_REMOTE_TTS", "").strip()
+# 0 = this machine has no speech engines of its own: neither a recogniser nor a
+# voice is loaded, and every tier's speech goes to the LAN servers above. For a
+# machine too small to hold them (a Raspberry Pi 3 has 1 GB; the engines take
+# more), which then is the microphone, the voice detector and the loudspeaker
+# of an assistant whose speech and model are elsewhere. With no server
+# answering it hears nothing and says nothing.
+LOCAL_SPEECH = os.getenv("VOICE_ASSISTANT_LOCAL_SPEECH", "1").strip().lower() \
+    not in ("0", "false", "no", "off")
+# 1 = voice mode is on from the moment the service is ready, for a machine with
+# no key to press. SIGUSR1 (or a headset button) still turns it off and on.
+START_ON = os.getenv("VOICE_ASSISTANT_START_ON", "0").strip().lower() in ("1", "true", "yes", "on")
+# Notes about this machine for the local model, added to its instructions: what
+# is attached to it and the commands that drive it. Read once at start.
+MACHINE_NOTES_FILE = Path(os.path.expanduser(os.getenv(
+    "VOICE_ASSISTANT_MACHINE_NOTES", str(Path.home() / ".config/voice-assistant/machine-notes.md"))))
 # Look for speech boards announcing themselves over mDNS (rk1-speech:
 # _speech-stt._tcp, _speech-tts._tcp; speech_discovery.py), for each kind with
 # no list above: at start and this often (seconds), in the background, and
@@ -1363,9 +1378,25 @@ def _backend_switch_note() -> str:
         f"them to say {say}.")
 
 
+_MACHINE_NOTES = None
+
+
+def _machine_notes() -> str:
+    """MACHINE_NOTES_FILE as a paragraph of the local model's instructions, or nothing.
+    Read once: the prompt must be the same every turn for the server's cache to hold."""
+    global _MACHINE_NOTES
+    if _MACHINE_NOTES is None:
+        try:
+            text = MACHINE_NOTES_FILE.read_text().strip()[:4000]
+        except OSError:
+            text = ""
+        _MACHINE_NOTES = f"\n\nAbout this machine, from its owner:\n{text}" if text else ""
+    return _MACHINE_NOTES
+
+
 def _tier_prompt(base: str, tier: LlmTier) -> str:
     """LOCAL_VOICE_PROMPT or DSH_VOICE_PROMPT, as the given tier's model hears it."""
-    return base + _identity_note(tier) + _backend_switch_note()
+    return base + _identity_note(tier) + _backend_switch_note() + _machine_notes()
 
 
 def _image_note(path: str, readable: bool) -> str:
@@ -2619,6 +2650,37 @@ class AudioCapture:
         buf = np.concatenate(parts)
         self._residual = buf[need:]
         return buf[:need]
+
+
+class _NoLocalStt:
+    """The recogniser of a machine that has none (LOCAL_SPEECH off): what the LAN servers'
+    wrapper falls back to. It hears nothing, and says so in the log."""
+
+    is_streaming = False
+
+    def __init__(self, logger):
+        self.logger = logger
+
+    def transcribe(self, audio, **kwargs):
+        if len(audio) and np.any(audio):          # not the warm-up's second of silence
+            self.logger.warning("No speech server answered and this machine has no recogniser "
+                                "of its own: nothing was heard")
+        return [], None
+
+
+class _NoLocalTts:
+    """The voice of a machine that has none: silence, and a line in the log."""
+
+    def __init__(self, logger):
+        self.logger = logger
+        self.warm = False
+
+    def create(self, text, voice=None, speed=None):
+        if self.warm:
+            self.logger.warning("No speech server answered and this machine has no voice "
+                                f"of its own: not said: {str(text)[:80]}")
+        self.warm = True                          # the first call is the warm-up's
+        return np.zeros(0, np.float32), 24000
 
 
 class SpeechDetector:
@@ -4615,7 +4677,12 @@ class VoiceAssistant:
             # never wants a GPU, so it stays fast even while the dGPU is passed
             # through to the VM. Whisper is the fallback.
             loaded = False
-            if STT_ENGINE.lower() == "moonshine":
+            if not LOCAL_SPEECH:
+                self.stt = _NoLocalStt(self.logger)
+                loaded = True
+                self.logger.info("No speech engines on this machine (VOICE_ASSISTANT_LOCAL_SPEECH=0): "
+                                 "recognition and the voice are the LAN servers'")
+            elif STT_ENGINE.lower() == "moonshine":
                 try:
                     self._load_moonshine()
                     loaded = True
@@ -4715,6 +4782,8 @@ class VoiceAssistant:
         """Whether this utterance or sentence may go to the LAN servers. Asked
         by the wrappers each time, so a switch is heard from the next one; a
         sentence already on a board finishes there."""
+        if not LOCAL_SPEECH:
+            return True               # there is nowhere else for it to go
         return self.speech_mode == "network" and self.tier in REMOTE_SPEECH_TIERS
 
     def set_speech_mode(self, value="toggle") -> dict:
@@ -5013,6 +5082,10 @@ class VoiceAssistant:
         self.tts_available = False
         self.kokoro = None
         self.tts_rate = 24000
+        if not LOCAL_SPEECH:
+            self.kokoro = _NoLocalTts(self.logger)
+            self.tts_available = True
+            return
         os.environ.setdefault("ONNX_PROVIDER", "CPUExecutionProvider")
 
         engine = TTS_ENGINE.lower()
@@ -9131,6 +9204,8 @@ class VoiceAssistant:
             # loop between iterations rather than re-entrantly inside a C-level
             # handler, so a double SUPER press cannot interleave two toggles.
             loop.add_signal_handler(sig, handler)
+        if START_ON and not self.is_active:
+            loop.call_soon(self._toggle)
 
         # Runs for the life of the loop. Its own failures are logged and
         # swallowed inside _serve_control: no control socket is a lost
