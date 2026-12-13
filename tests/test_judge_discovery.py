@@ -203,3 +203,17 @@ def test_the_guard_asks_the_judge_the_assistant_found(host, monkeypatch):
     assert guard.judge_url() == "http://named:8080"
     monkeypatch.setenv("VOICE_ASSISTANT_ROUTER_URL", "auto")
     assert guard.judge_url() == "http://10.0.0.7:8081/judge"
+
+
+def test_the_guard_alone_is_reason_enough_to_look_for_a_judge(host, monkeypatch):
+    # On Claude with no screening the router is not consulted, but the guard still asks.
+    monkeypatch.setattr(type(host), "_router_active", lambda self: False)
+    monkeypatch.setattr(va.judge_guard, "mode", lambda: "enforce")
+    assert host._judge_wanted()
+    monkeypatch.setattr(va.judge_guard, "mode", lambda: "shadow")
+    assert host._judge_wanted()
+    monkeypatch.setattr(va.judge_guard, "mode", lambda: "off")
+    assert not host._judge_wanted()
+    monkeypatch.setattr(type(host), "_router_active", lambda self: True)
+    assert host._judge_wanted()
+

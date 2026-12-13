@@ -7380,6 +7380,17 @@ class VoiceAssistant:
         return self._router is not None and (backend in ROUTER_BACKENDS
                                              or backend in ROUTER_SCREEN_BACKENDS)
 
+    def _judge_wanted(self) -> bool:
+        """Whether a judge is worth looking for: the router is consulted on this backend, or
+        the command guard is on. The guard asks on every backend, Claude included, and its
+        hook can only read where the assistant last found a judge (JUDGE_URL_FILE)."""
+        if self._router_active():
+            return True
+        try:
+            return judge_guard is not None and judge_guard.mode() != "off"
+        except Exception:
+            return False
+
     def _router_screening(self) -> bool:
         """Whether this turn's verdict is for the junk drop and the log only (see
         ROUTER_SCREEN_BACKENDS): it must not move the turn, gate tools or add a marker."""
@@ -8569,7 +8580,7 @@ class VoiceAssistant:
             ok = self._discover_network_servers()
             # The judge is looked for among what the scan found: at start, and again after
             # every scan, so a better one (this machine's own, once it is up) is returned to.
-            if ok and ROUTER_DISCOVER and self._router is not None and self._router_active():
+            if ok and ROUTER_DISCOVER and self._router is not None and self._judge_wanted():
                 self._judge_find()
             # No LAN yet (early in boot, on the move): look again soon.
             self._network_rescan.wait(NETWORK_DISCOVER_INTERVAL if ok
