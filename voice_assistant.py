@@ -5840,19 +5840,78 @@ class VoiceAssistant:
                      timeout_ms=GUARD_ASK_NOTIFY_MS if asking else None,
                      transient=not asking, urgent=asking)
 
-    def _guard_shadow(self, kind, request, subject, content=""):
-        """The judge guard (judge_guard.py) in shadow mode for the local model's own tools: the
-        command or the fetched text is judged in the background and logged to guard.jsonl,
-        and the tool call never waits for it. Enforcement is Claude-hook-only for now."""
+    @staticmethod
+    def _user_sayings(messages, latest="", n=3):
+        """The last few things the user said, oldest first, for the guard: the user turns of
+        a chat history (text parts only, and not what the tool loop says in the user's
+        place), then this turn's own words."""
+        said = []
+        for m in messages:
+            if m.get("role") != "user":
+                continue
+            c = m.get("content")
+            if isinstance(c, list):
+                c = " ".join(str(p.get("text") or "") for p in c
+                             if isinstance(p, dict) and p.get("type") == "text")
+            if isinstance(c, str) and c.strip() and c != LOCAL_TOOL_BUDGET_PROMPT:
+                said.append(c.strip())
+        if latest and latest.strip():
+            said.append(latest.strip())
+        return said[-n:]
+
+    def _guard(self, kind, sayings, subject, content=""):
+        """The judge guard (judge_guard.py) on the local model's own tools, in the mode the
+        machine is set to. Returns text for the model, or None when there is none: for a
+        command, why it was held (it is then not run); for fetched text, the warning to put
+        in front of it. Log-only mode never has any, and never makes the tool call wait."""
+        if judge_guard is None or not subject:
+            return None
+        mode = judge_guard.mode()
+        if mode == "enforce":
+            return self._guard_live(kind, sayings, subject, content)
+        if mode == "shadow":
+            self._guard_shadow(kind, sayings, subject, content)
+        return None
+
+    def _guard_live(self, kind, sayings, subject, content=""):
+        """Enforce mode: the decision the Claude hook makes (judge_guard.hook), made here.
+        The tool call waits for the judge, about a second. A judge that does not answer
+        holds nothing, except right after flagged web content."""
+        if kind == "command":
+            event = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                     "tool_input": {"command": str(subject)}}
+        else:
+            event = {"hook_event_name": "PostToolUse", "tool_name": "WebFetch",
+                     "tool_input": {"url": str(subject)},
+                     "tool_response": content if isinstance(content, str) else ""}
+        try:
+            out = judge_guard.hook(event, "enforce", recent=list(sayings or []),
+                                   tell_fn=self._guard_event, log_as=f"local:{kind}")
+        except Exception as e:
+            self.logger.warning(f"Guard: {e}")
+            return None
+        spec = (out or {}).get("hookSpecificOutput") or {}
+        text = spec.get("permissionDecisionReason") or spec.get("additionalContext")
+        if text:
+            self.logger.warning(f"Guard {'held' if kind == 'command' else 'flagged'} {kind}: "
+                                f"{str(subject)[:120]}")
+        return text or None
+
+    def _guard_shadow(self, kind, sayings, subject, content=""):
+        """Log-only mode: the command or the fetched text is judged in the background and
+        logged to guard.jsonl, a would-be hold is shown as "log only", and the tool call
+        never waits for any of it."""
         if judge_guard is None or not subject or judge_guard.mode() == "off":
             return
+        sayings = [sayings] if isinstance(sayings, str) else list(sayings or [])
 
         def run():
             try:
-                res = judge_guard.check(kind, request or "", str(subject),
+                res = judge_guard.check(kind, sayings, str(subject),
                                         content if isinstance(content, str) else "")
                 entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "mode": "shadow",
-                         "tool": f"local:{kind}", "request": str(request or "")[:600], **res}
+                         "tool": f"local:{kind}",
+                         "request": str(sayings[-1] if sayings else "")[:600], **res}
                 if kind == "command":
                     entry["command"] = str(subject)[:2000]
                 else:
@@ -5861,6 +5920,8 @@ class VoiceAssistant:
                 judge_guard.log(entry)
                 if res.get("flagged"):
                     self.logger.warning(f"Guard (shadow) flagged {kind}: {res['flagged']} — {str(subject)[:120]}")
+                    if kind == "web":
+                        judge_guard.taint(str(subject))
                     self._guard_event("held" if kind == "command" else "flagged", str(subject),
                                       judge_guard.explain(res), live=False)
             except Exception as e:
@@ -6321,22 +6382,27 @@ class VoiceAssistant:
                     for i, c in sorted(valid.items())],
             })
             attach = []
+            # What the guard weighs a command against: this turn's words and the two before.
+            sayings = self._user_sayings(messages[:turn_start], text)
             for i, c in sorted(valid.items()):
                 if c["name"] == "run_shell":
                     command = c["parsed"].get("command", "")
                     self._notify_tool_use("Bash", json.dumps({"command": command}))
-                    self._guard_shadow("command", text, command)
-                    result = self._run_shell_tool(command) if command else "(no command given)"
+                    # A held command is not run: the model gets the reason in its place.
+                    result = (self._guard("command", sayings, command)
+                              or self._run_shell_tool(command)) if command else "(no command given)"
                 elif c["name"] == "web_search":
                     q = c["parsed"].get("query", "")
                     self._notify_tool_use("WebSearch", json.dumps({"query": q}))
                     result = self._web_search_tool(q)
-                    self._guard_shadow("web", text, f"web_search: {q}", result)
+                    warning = self._guard("web", sayings, f"web_search: {q}", result)
+                    result = f"{warning}\n\n{result}" if warning else result
                 elif c["name"] == "fetch_page":
                     url = c["parsed"].get("url", "")
                     self._notify_tool_use("WebFetch", json.dumps({"url": url}))
                     result = self._fetch_page_tool(url)
-                    self._guard_shadow("web", text, url, result)
+                    warning = self._guard("web", sayings, url, result)
+                    result = f"{warning}\n\n{result}" if warning else result
                 elif c["name"] == "weather":
                     place = str(c["parsed"].get("place") or "")
                     self._notify_tool_use("Weather", json.dumps({"place": place}))

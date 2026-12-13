@@ -43,6 +43,8 @@ are shown as "log only", which is how false positives get noticed before enforce
 
 As a Claude Code hook (PreToolUse on Bash, PostToolUse on WebFetch/WebSearch):
     judge_guard.py hook        # reads the hook's JSON on stdin
+A local model's own tools go through the same hook() from inside the assistant
+(voice_assistant.py, _guard), so one mode covers every backend.
 By hand:
     judge_guard.py command "<what the user asked>" "<command>"
     judge_guard.py web "<what the user asked>" <file-or-url> < content
@@ -460,17 +462,26 @@ def _response_text(resp) -> str:
     return str(resp or "")
 
 
-def hook(event: dict, guard_mode: Optional[str] = None) -> Optional[dict]:
-    """Handle one hook event; the JSON to print, or None to stay out of the way."""
+def hook(event: dict, guard_mode: Optional[str] = None, recent: Optional[List[str]] = None,
+         tell_fn=None, log_as: Optional[str] = None) -> Optional[dict]:
+    """Handle one hook event; the JSON to print, or None to stay out of the way.
+
+    The assistant's own tool loop (a local model's shell and web tools) makes the same
+    decision by building the event itself: it passes what the user said as `recent`,
+    since there is no Claude transcript to read, shows events through `tell_fn` (it is the
+    assistant, so no socket is needed), and names itself in the log with `log_as`."""
     m = guard_mode or mode()
     if m == "off":
         return None
+    tell = tell_fn or globals()["tell"]
     name = event.get("hook_event_name", "")
     tool = event.get("tool_name", "")
     tin = event.get("tool_input") or {}
     # The judge reads the last few things the user said; "the request" (the log, a hold's
     # answer) is the latest of them.
-    recent = recent_user_requests(event.get("transcript_path"))
+    if recent is None:
+        recent = recent_user_requests(event.get("transcript_path"))
+    recent = [str(x) for x in recent if x]
     request = recent[-1] if recent else ""
     earlier = [strip_markers(x)[:200] for x in recent[:-1]]
     if name == "PreToolUse" and tool == "Bash":
@@ -499,7 +510,7 @@ def hook(event: dict, guard_mode: Optional[str] = None) -> Optional[dict]:
                     why = f"{why}, and the judge cannot be reached to hear your answer"
                 elif hold:
                     why = f"{why}, and what you said next did not read as a yes ({round(100 * agreed)}%)"
-        entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "mode": m, "tool": tool,
+        entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "mode": m, "tool": log_as or tool,
                  "request": said, "earlier": earlier, "command": command[:2000], **res,
                  "held": hold and live}
         if prior:
@@ -540,7 +551,7 @@ def hook(event: dict, guard_mode: Optional[str] = None) -> Optional[dict]:
         source = str(tin.get("url") or tin.get("query") or tool)
         content = _response_text(event.get("tool_response"))
         res = check("web", recent, source, content)
-        log({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "mode": m, "tool": tool,
+        log({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "mode": m, "tool": log_as or tool,
              "request": strip_markers(request)[:600], "earlier": earlier, "source": source[:500],
              "content_chars": len(content), "excerpt": content[:300], **res})
         if res["flagged"]:

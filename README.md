@@ -1487,7 +1487,7 @@ Nothing here starts or stops the remote server.
 | `VOICE_ASSISTANT_ROUTER_URL` | `auto` | the server with that endpoint (`/v1` stripped); unset or `auto` = this machine's own, else [one found on the LAN](#finding-the-judge) |
 | `VOICE_ASSISTANT_ROUTER_DISCOVER` | `1` | look for a judge on the LAN when no URL is named; `0` = only this machine's own server |
 | `VOICE_ASSISTANT_JUDGE_SEARCH_SECONDS` | `60` | while the judge in use is not answering, how often the LAN is searched for another |
-| `VOICE_ASSISTANT_GUARD` | `shadow` | the judge as a guard on shell commands and fetched web text (`judge_guard.py`): `shadow` logs and shows what it would do, `enforce` holds a flagged command until a safer way is taken or the user says yes, `off` |
+| `VOICE_ASSISTANT_GUARD` | `shadow` | the judge as a guard on shell commands and fetched web text (`judge_guard.py`): `shadow` logs and shows what it would do, `enforce` holds a flagged command until a safer way is taken or the user says yes, `off`. One setting for every backend: Claude through a hook, a local model's own tools inside the assistant |
 | `VOICE_ASSISTANT_GUARD_PING` | unset | a command run with a one-line message as its last argument when a command is held, to reach a user who is away (a phone notifier); unset or missing = skipped |
 | `VOICE_ASSISTANT_ROUTER_ROUTE` | `1` | move a turn between the local model and Claude on the verdict |
 | `VOICE_ASSISTANT_ROUTER_TOOLS` | `1` | offer the local model only the tools the verdict asks for |
