@@ -64,9 +64,10 @@ from typing import List, NamedTuple, Optional
 
 import numpy as np
 import pyaudio
-import torch
 from numpy.lib.stride_tricks import sliding_window_view
-from silero_vad import load_silero_vad
+# torch and silero_vad are NOT imported here: they are the voice detector's default
+# engine and cost ~200 MB, which a small machine avoids with VAD_ENGINE=onnx.
+# _setup_models imports them when they are the engine in use.
 
 import llm_discovery  # the LAN scan, shared with `voice-llm discover`
 import speech_discovery  # speech boards that announce themselves (mDNS)
@@ -123,6 +124,10 @@ MAX_RECORD_DURATION = 60
 # full silence timeout plus a mic reset. Speech now has to persist, and once
 # started it is held with a lower threshold so ordinary pauses inside a
 # sentence do not look like the end of one.
+# What runs the voice detector (Silero VAD): "torch", or "onnx" for the same model on
+# onnxruntime with torch never imported. On a Raspberry Pi 3 that is the difference
+# between 340 MB and well under 200 for the whole assistant with LOCAL_SPEECH off.
+VAD_ENGINE = os.getenv("VOICE_ASSISTANT_VAD_ENGINE", "torch").strip().lower()
 VAD_START_THRESHOLD = float(os.getenv("VOICE_ASSISTANT_VAD_START", "0.5"))
 VAD_STOP_THRESHOLD = float(os.getenv("VOICE_ASSISTANT_VAD_STOP", "0.35"))
 VAD_START_WINDOWS = int(os.getenv("VOICE_ASSISTANT_VAD_WINDOWS", "3"))  # 3 x 32 ms
@@ -2683,6 +2688,40 @@ class _NoLocalTts:
         return np.zeros(0, np.float32), 24000
 
 
+class _OnnxVad:
+    """Silero VAD on onnxruntime, without torch: the model file that ships in the
+    silero-vad package, driven the way that package's own ONNX wrapper drives it (each
+    512-sample window with the 64 samples before it, the recurrent state carried over)."""
+
+    _CONTEXT = 64
+
+    def __init__(self, path=None):
+        import onnxruntime
+        if path is None:
+            # Located, not imported: importing silero_vad imports torch.
+            spec = importlib.util.find_spec("silero_vad")
+            if spec is None or not spec.submodule_search_locations:
+                raise ImportError("silero-vad is not installed (its model file is needed)")
+            path = str(Path(list(spec.submodule_search_locations)[0]) / "data" / "silero_vad.onnx")
+        opts = onnxruntime.SessionOptions()
+        opts.inter_op_num_threads = 1
+        opts.intra_op_num_threads = 1
+        self.session = onnxruntime.InferenceSession(path, sess_options=opts,
+                                                    providers=["CPUExecutionProvider"])
+        self.reset_states()
+
+    def reset_states(self):
+        self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self._context = np.zeros((1, self._CONTEXT), dtype=np.float32)
+
+    def __call__(self, chunk, sample_rate):
+        x = np.concatenate([self._context, np.asarray(chunk, dtype=np.float32).reshape(1, -1)], axis=1)
+        out, self._state = self.session.run(
+            None, {"input": x, "state": self._state, "sr": np.array(sample_rate, dtype="int64")})
+        self._context = x[:, -self._CONTEXT:]
+        return float(out[0, 0])
+
+
 class SpeechDetector:
     """Silero VAD with hysteresis and a minimum onset.
 
@@ -2720,6 +2759,11 @@ class SpeechDetector:
         n = x.size // self._WINDOW
         self._carry = x[n * self._WINDOW:].copy()
         out = []
+        if isinstance(self.model, _OnnxVad):
+            for i in range(n):
+                out.append(self.model(x[i * self._WINDOW:(i + 1) * self._WINDOW], SAMPLE_RATE))
+            return out
+        import torch
         # inference_mode, not just habit: the JIT model's weights require
         # grad, and its recurrent state carries from call to call, so every
         # window was chained onto one ever-growing autograd graph until the
@@ -4446,6 +4490,7 @@ class VoiceAssistant:
         if want == "cuda":
             return "cuda", "float16"
         try:
+            import torch
             if torch.cuda.is_available():
                 return "cuda", "float16"
             self.logger.info("No CUDA visible (GPU passed through?) — STT on CPU")
@@ -4669,9 +4714,14 @@ class VoiceAssistant:
 
     def _setup_models(self):
         try:
-            self.vad_model = load_silero_vad(onnx=False)
+            if VAD_ENGINE == "onnx":
+                self.vad_model = _OnnxVad()
+                self.logger.info("Silero VAD loaded (onnxruntime, no torch)")
+            else:
+                from silero_vad import load_silero_vad
+                self.vad_model = load_silero_vad(onnx=False)
+                self.logger.info("Silero VAD loaded")
             self.vad = SpeechDetector(self.vad_model)
-            self.logger.info("Silero VAD loaded")
 
             # Moonshine first: it transcribes while you are still speaking and
             # never wants a GPU, so it stays fast even while the dGPU is passed
