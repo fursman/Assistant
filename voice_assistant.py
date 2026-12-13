@@ -396,6 +396,13 @@ LOCAL_SPEECH = os.getenv("VOICE_ASSISTANT_LOCAL_SPEECH", "1").strip().lower() \
 # 1 = voice mode is on from the moment the service is ready, for a machine with
 # no key to press. SIGUSR1 (or a headset button) still turns it off and on.
 START_ON = os.getenv("VOICE_ASSISTANT_START_ON", "0").strip().lower() in ("1", "true", "yes", "on")
+# 1 = a reply is not spoken when nobody would hear it: there is no output device, the
+# default output is muted or turned down to zero, or its jack says nothing is plugged
+# in. The words still reach the transcript, and the microphone is back as soon as the
+# model has finished rather than when the speech has. For a machine with a screen to
+# read the reply on. Looked up at each spoken turn (two pactl calls).
+SILENT_WHEN_UNHEARD = os.getenv("VOICE_ASSISTANT_SILENT_WHEN_UNHEARD", "0").strip().lower() \
+    in ("1", "true", "yes", "on")
 # Notes about this machine for the local model, added to its instructions: what
 # is attached to it and the commands that drive it. Read once at start.
 MACHINE_NOTES_FILE = Path(os.path.expanduser(os.getenv(
@@ -2980,6 +2987,43 @@ class PcmPlayer:
             self._qlen = 0
             self._fade_pending = True
             self._cv.notify_all()
+
+
+def _unheard_reason(default_sink: str, sinks: list) -> str:
+    """Why sound from this machine would reach nobody, or "" when it would, or might.
+
+    `sinks` is `pactl -f json list sinks`. Only what the sound system states outright
+    counts: no output at all (PipeWire's stand-in is called auto_null), mute, zero
+    volume, or a jack that reports nothing plugged in. Many jacks cannot tell (a
+    Raspberry Pi's says "availability unknown"), and that is not a reason.
+    """
+    sink = next((s for s in sinks if s.get("name") == default_sink), None)
+    if sink is None or default_sink == "auto_null":
+        return "there is no audio output"
+    if sink.get("mute"):
+        return "the output is muted"
+    levels = [ch.get("value") for ch in (sink.get("volume") or {}).values()
+              if isinstance(ch, dict) and isinstance(ch.get("value"), int)]
+    if levels and max(levels) == 0:
+        return "the volume is at zero"
+    port = next((p for p in sink.get("ports") or [] if p.get("name") == sink.get("active_port")), None)
+    if port is not None and port.get("availability") == "not available":
+        return "nothing is plugged in"
+    return ""
+
+
+def _output_unheard() -> str:
+    """_unheard_reason for the sound system as it is now. Any doubt -- no pactl, an
+    error, an answer that cannot be read -- is "": speak."""
+    try:
+        default = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True, timeout=3)
+        listed = subprocess.run(["pactl", "-f", "json", "list", "sinks"], capture_output=True, text=True, timeout=3)
+        if default.returncode != 0 or listed.returncode != 0:
+            return ""
+        sinks = json.loads(listed.stdout)
+        return _unheard_reason(default.stdout.strip(), sinks) if isinstance(sinks, list) else ""
+    except Exception:
+        return ""
 
 
 def _resample_to(samples, src_rate, dst_rate):
@@ -9508,14 +9552,22 @@ class VoiceAssistant:
             # a live view, and GNOME notifications cannot be one.
             self._append_transcript("you", transcription)
 
+            speak = True
+            if SILENT_WHEN_UNHEARD:
+                unheard = await loop.run_in_executor(None, _output_unheard)
+                if unheard:
+                    speak = False
+                    self.logger.info(f"Reply not spoken: {unheard}")
             response = await loop.run_in_executor(
-                None, self._query_and_speak, transcription, abort)
+                None, self._query_and_speak, transcription, abort, speak)
             if response is None:
                 return
-            spoke = True
+            # An unspoken reply leaves no tail in the room to swallow, and no
+            # "your turn" chime to play: the microphone is simply back.
+            spoke = speak
 
             # espeak fallback when no TTS engine loaded
-            if not self.tts_available and self.is_active:
+            if speak and not self.tts_available and self.is_active:
                 self._set_status("speaking")
                 await loop.run_in_executor(
                     None,
