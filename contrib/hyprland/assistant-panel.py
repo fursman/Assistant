@@ -49,6 +49,9 @@ ROLES = {  # colour + label + whether it is dimmed secondary text
     "thinking":  (PLAIN + I, "· thinking",True),
     "tool":      (CYAN,    "· tool",    True),
     "system":    (ORANGE,  "· system",  True),
+    # The command guard (judge_guard.py): a held command, a flagged page. Loud on purpose:
+    # it marks the place in the conversation where the assistant had to stop and ask.
+    "guard":     (ORANGE,  "⚠ GUARD",   False),
 }
 
 def read_json(path, default):

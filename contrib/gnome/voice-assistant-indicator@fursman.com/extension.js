@@ -60,6 +60,8 @@ const ROLE_MARKUP = {
     tool:      'foreground="#9a9996" font_family="monospace" size="smaller"',
     thinking:  'foreground="#9a9996" style="italic" size="smaller"',
     system:    'foreground="#f9f06b" style="italic" size="smaller"',
+    // The command guard: a held command or a flagged page. Loud on purpose.
+    guard:     'foreground="#ff7b63" weight="bold"',
 };
 
 // A run is a list of {role, text} segments joined by a blank line. Its plain
@@ -518,7 +520,7 @@ class VoiceIndicator extends PanelMenu.Button {
 
     _copyTranscript() {
         const names = {you: 'You', assistant: 'Assistant', tool: 'Tool',
-            system: 'System', thinking: 'Thinking'};
+            system: 'System', thinking: 'Thinking', guard: 'Guard'};
         const text = this._lastTurns
             .map(t => `${names[t.role] ?? t.role}: ${t.text}`)
             .join('\n\n');

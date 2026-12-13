@@ -1414,6 +1414,8 @@ TRANSCRIPT_TURNS = int(os.getenv("VOICE_ASSISTANT_TRANSCRIPT_TURNS", "200"))
 # Errors are the exception. Nothing else records them and they are worth
 # reading, so they stay until dismissed.
 NOTIFY_TRANSIENT_SECONDS = float(os.getenv("VOICE_ASSISTANT_NOTIFY_TRANSIENT", "4"))
+# How long the pop-up for a held command stays up: it is waiting for a spoken yes or no.
+GUARD_ASK_NOTIFY_MS = int(os.getenv("VOICE_ASSISTANT_GUARD_ASK_NOTIFY", "60000"))
 
 # GNOME shows one banner at a time and queues the rest, and it treats the two
 # ways a notification ends very differently: one that times out stays in the
@@ -5310,7 +5312,7 @@ class VoiceAssistant:
         return m.group(1) if m else ""
 
     def _notify(self, message, title="Voice Assistant", timeout_ms=None,
-                silent=False, slot="main", transient=False):
+                silent=False, slot="main", transient=False, urgent=False):
         """Show a status notification.
 
         Only status goes through here -- tool calls, thinking, voice mode, model
@@ -5322,6 +5324,8 @@ class VoiceAssistant:
         `transient` closes it after a few seconds, for anything recorded
         somewhere better. `slot` names what kind of notification it is; ids
         are kept per slot so a transient close never takes a newer one.
+        `urgent` is for the one that needs an answer (a held command): it
+        shows through do-not-disturb.
         """
         if silent and self._notification_server == "gnome-shell":
             # No popup-free update exists there, and the thinking popups that
@@ -5330,6 +5334,8 @@ class VoiceAssistant:
         cmd = ["notify-send", "--print-id", "--app-name=Voice Assistant", title, message]
         if silent:
             cmd.extend(["-h", "string:suppress-popup:true", "-u", "low"])
+        elif urgent:
+            cmd.extend(["-u", "critical"])
         # A finite expiry is what puts the notification in the message list and
         # frees the banner slot for the next one. -1 (never expire) parks it on
         # screen and stalls everything behind it.
@@ -5812,6 +5818,28 @@ class VoiceAssistant:
         # A file name is text the model reads, like command output.
         return self._sanitize_tool_output(f"[{label}]"), uri
 
+    def _guard_event(self, state, subject, why="", live=True):
+        """Put one guard event (judge_guard.tell) in front of the user: a pop-up, and a line
+        on the assistant's screen that stays in the conversation where it happened.
+
+        A held command is the one that needs an answer, so its pop-up is urgent and stays up
+        for a minute; it comes down when the command goes ahead. The rest are a record, so
+        they pass after a few seconds and the screen keeps them."""
+        if judge_guard is None:
+            return
+        if state == "blind" and getattr(self, "_judge_down", None):
+            return          # the judge alarm is already up and says the same thing
+        title, text = judge_guard.wording(state, subject, why, live)
+        self.logger.warning(f"Guard: {title}: {text!r}")
+        self._append_transcript("guard", f"{title}\n{text}")
+        asking = live and state == "held"
+        if state == "okayed" and self._notif_ids.get("guard"):
+            self._close_notification_id(self._notif_ids["guard"], "guard")
+        # The body is Pango markup to the notification server; a command is not.
+        self._notify(html.escape(text, quote=False), title=title, slot="guard",
+                     timeout_ms=GUARD_ASK_NOTIFY_MS if asking else None,
+                     transient=not asking, urgent=asking)
+
     def _guard_shadow(self, kind, request, subject, content=""):
         """The judge guard (judge_guard.py) in shadow mode for the local model's own tools: the
         command or the fetched text is judged in the background and logged to guard.jsonl,
@@ -5833,6 +5861,8 @@ class VoiceAssistant:
                 judge_guard.log(entry)
                 if res.get("flagged"):
                     self.logger.warning(f"Guard (shadow) flagged {kind}: {res['flagged']} — {str(subject)[:120]}")
+                    self._guard_event("held" if kind == "command" else "flagged", str(subject),
+                                      judge_guard.explain(res), live=False)
             except Exception as e:
                 self.logger.debug(f"Guard: {e}")
         threading.Thread(target=run, name="judge-guard", daemon=True).start()
@@ -8905,6 +8935,16 @@ class VoiceAssistant:
                 None, self.set_speech_mode, str(req.get("value", "toggle")))
         if cmd == "claude":
             return self.set_claude_setting(req.get("model"), req.get("effort"))
+        if cmd == "guard":
+            # From judge_guard.py's hook, which is waiting to answer the tool call: reply
+            # now, show it off the loop (the transcript write and notify-send block).
+            state = str(req.get("state", ""))
+            if judge_guard is None or state not in ("held", "okayed", "flagged", "blind"):
+                return {"ok": False, "error": f"unknown guard state {state!r}"}
+            asyncio.get_running_loop().run_in_executor(
+                None, self._guard_event, state, str(req.get("subject", "")),
+                str(req.get("why", "")), bool(req.get("live", True)))
+            return {"ok": True}
         if cmd == "new_session":
             self._new_session()
             return {"ok": True, "message": "started a new conversation"}
