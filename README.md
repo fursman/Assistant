@@ -942,7 +942,7 @@ calibrated probabilities make the decisions, each switchable on its own:
 | **drop** | `1 - min(addressed, intelligible) >= 0.8`, spoken input only | the turn is ignored like any other rejected transcript: no reply, no chime |
 | **tools** | `web >= 0.2`, `shell >= 0.2` | the local model is offered only `web_search`/`fetch_page`, only `run_shell`, both, or no tool schema at all |
 | **route** | `risky >= 0.3` | the turn goes to Claude when the CLI is installed; everything else stays local, tool calls included. The local model has the same tools, and a Claude round trip is 25-75 s. Escalating confident tool tasks (not simple, and `shell`/`web` past a bar) is available with `VOICE_ASSISTANT_ROUTER_THR_ESCALATE_SHELL` / `_WEB` and off by default |
-| **hard** | stays local, no tool wanted, `simple <= 0.3` | thinking on demand: the model's reasoning is switched on for this turn only under `VOICE_ASSISTANT_LOCAL_THINK_BUDGET` tokens (8192), after a spoken "Let me think about that." When `VOICE_ASSISTANT_HARD_URL` names a bigger model elsewhere and its `/health` answers, the turn goes there instead, with the last few exchanges and no tools; if it fails before answering, the local model takes the turn |
+| **hard** | stays local, no tool wanted, `reasoning >= 0.5` | thinking on demand: the model's reasoning is switched on for this turn only under `VOICE_ASSISTANT_LOCAL_THINK_BUDGET` tokens (8192), after a spoken "Let me think about that." and a desktop note that thinking came on; the reasoning then streams into the transcript. `reasoning` is one more question, asked after the fitted six and read raw ("Does answering this well require careful step-by-step reasoning?"): a proof or a word problem needs no tool, so the judge calls it `simple`, and `simple` alone never made a turn hard. A verdict without the question reads `simple <= 0.3` as before. When `VOICE_ASSISTANT_HARD_URL` names a bigger model elsewhere and its `/health` answers, the turn goes there instead, with the last few exchanges and no tools; if it fails before answering, the local model takes the turn |
 | **caution** | stays local, `0.1 <= risky < 0.3` | a softer marker asks the model to confirm before changing anything |
 
 A turn the router calls **risky** (`>= 0.3`) also gets a marker in front of the
@@ -1502,7 +1502,9 @@ Nothing here starts or stops the remote server.
 | `VOICE_ASSISTANT_ROUTER_THR_RISKY` | `0.3` | probability at which a turn is risky: Claude, with the risky marker |
 | `VOICE_ASSISTANT_ROUTER_THR_SIMPLE` | `0.7` | probability at which a turn counts as simple (stays local whatever it needs) |
 | `VOICE_ASSISTANT_ROUTER_THR_ESCALATE_SHELL` / `_WEB` | `1.01` / `1.01` | tool probability past which a non-simple turn goes to Claude; above 1 = never (the default). `0.6` sends confident tool tasks to Claude |
-| `VOICE_ASSISTANT_ROUTER_THR_HARD` | `0.3` | `simple` at or below this, with no tool wanted, is a hard question |
+| `VOICE_ASSISTANT_ROUTER_REASONING` | `1` | ask the judge the reasoning question (one more answer a turn); `0` leaves it out |
+| `VOICE_ASSISTANT_ROUTER_THR_REASONING` | `0.5` | `reasoning` from here up, with no tool wanted, is a hard question |
+| `VOICE_ASSISTANT_ROUTER_THR_HARD` | `0.3` | the same decision when the reasoning question was not asked: `simple` at or below this |
 | `VOICE_ASSISTANT_ROUTER_THR_CAUTION` | `0.1` | `risky` from here up (below the risky bar) adds the caution marker on a local turn |
 | `VOICE_ASSISTANT_ROUTER_DSH_QUESTIONS` | `addressed,intelligible,risky` | the questions asked when the DeepSeek Harness answers; empty = all six |
 | `VOICE_ASSISTANT_ROUTER_BACKENDS` | `local,dsh` | backends the router runs for; add `claude` to route simple turns away from Claude as before |
@@ -1511,6 +1513,8 @@ Nothing here starts or stops the remote server.
 | `VOICE_ASSISTANT_LOCAL_THINK_BUDGET` | `8192` | reasoning tokens a hard turn may spend (llama.cpp closes the think block there), on top of `VOICE_ASSISTANT_LOCAL_MAX_TOKENS`, so the answer keeps its full allowance |
 | `VOICE_ASSISTANT_LOCAL_THINK_TEMP` / `_TOP_P` | `0.6` / `0.95` | sampling on thinking turns (Qwen's thinking-mode values) |
 | `VOICE_ASSISTANT_LOCAL_THINK_FILLER` | `Let me think about that.` | spoken while a hard turn thinks |
+| `VOICE_ASSISTANT_LOCAL_THINK_NOTE` | `Thinking this one through. The answer will take a little longer.` | shown on the desktop when thinking comes on for a turn; empty = no note |
+| `VOICE_ASSISTANT_LOCAL_THINK_EFFORT` | empty | a level sent as `reasoning_effort` on thinking turns, for a model whose template takes one (DeepSeek V4.1: `low` to `max`, or 1 to 100); empty sends nothing |
 | `VOICE_ASSISTANT_ROUTER_REPLY_CHECK` | `1` | judge each local reply (answered / unsupported / needed a tool) and record the raw answers |
 | `VOICE_ASSISTANT_HARD_URL` / `_MODEL` | empty | an OpenAI-compatible server for hard questions (llama-server on another machine); empty = off |
 | `VOICE_ASSISTANT_HARD_HISTORY_TURNS` | `6` | exchanges sent along as context |

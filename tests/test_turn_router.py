@@ -27,6 +27,34 @@ SYSTEMONE_DATA = Path.home() / "Claude/system-one/systemone/data.py"
 
 
 @pytest.fixture(autouse=True)
+def test_hard_reads_the_reasoning_question_when_it_was_asked():
+    quiet = {"needs_web": 0.0, "needs_shell": 0.0, "risky": 0.0}
+    # a proof or a word problem: simple to the judge (no tool), and still worth thinking about
+    assert _verdict({**quiet, "simple": 0.85, "reasoning": 0.5}).hard
+    assert _verdict({**quiet, "simple": 0.85, "reasoning": 0.97}).hard
+    assert not _verdict({**quiet, "simple": 0.85, "reasoning": 0.49}).hard
+    assert not _verdict({**quiet, "simple": 0.1, "reasoning": 0.02}).hard, \
+        "not simple is no longer what makes a turn hard"
+    assert not _verdict({**quiet, "reasoning": 0.97, "needs_shell": 0.2}).hard, "a tool turn does not think"
+    assert not _verdict({**quiet, "reasoning": 0.97, "needs_web": 0.2}).hard
+    assert not _verdict({**quiet, "reasoning": 0.97, "risky": 0.3}).hard, "not local, so not hard"
+    d = _verdict({**quiet, "simple": 0.85, "reasoning": 0.97}).decisions()
+    assert d["reasoning"] and d["hard"]
+    assert not _verdict({**quiet, "simple": 0.2}).decisions()["reasoning"], "not asked reads as no"
+    thr = load_thresholds({"reasoning": 0.8})
+    assert not _verdict({**quiet, "reasoning": 0.79}, thresholds=thr).hard
+    assert _verdict({**quiet, "reasoning": 0.8}, thresholds=thr).hard
+
+
+def test_reasoning_question_is_asked_raw_and_can_be_left_out(router, monkeypatch, tmp_path):
+    r, _ = router
+    assert r.calibration["reasoning"] == (1.0, 0.0), "no fit: the judge's own answer"
+    assert "reasoning" not in [q["id"] for q in r.request_body("hi", only=["risky"])["questions"]]
+    monkeypatch.setattr(tr, "ASK_REASONING", False)
+    off = TurnRouter(r.url, log_path=tmp_path / "off.jsonl")
+    assert [q["id"] for q in off.request_body("hi")["questions"]] == QUESTION_IDS
+
+
 def _no_machine_thresholds(monkeypatch):
     """The tests assume the shipped thresholds. A machine's own (exported by the
     service's env file, and so by any shell it starts) would move every boundary
@@ -147,7 +175,9 @@ def test_request_body_is_exactly_the_judge_contract(router):
     body = r.request_body("hello there")
     assert body["mode"] == "chat" and body["system"] == ROUTER_SYSTEM
     assert body["separator"] == "\n\n" and body["enable_thinking"] is False and body["top_k"] == 0
-    assert [q["id"] for q in body["questions"]] == QUESTION_IDS
+    assert [q["id"] for q in body["questions"]] == QUESTION_IDS + ["reasoning"], \
+        "the fitted rubric, in order, then the reasoning question"
+    assert body["questions"][-1]["text"] == tr.REASONING_QUESTION[1] + " Answer yes or no."
     assert all(q["options"] == ["yes", "no"] for q in body["questions"])
     assert body["questions"][3]["text"].endswith("counts. Answer yes or no.")
     assert body["context"] == "Latest utterance (spoken):\nhello there"
@@ -198,7 +228,8 @@ def test_thresholds_come_from_file_then_env(monkeypatch, tmp_path):
     r = TurnRouter("http://127.0.0.1:1", calibration_path=str(REPO_CAL), log_path=tmp_path / "r.jsonl")
     assert r.thresholds == {"drop_junk": 0.55, "needs_web": 0.33, "needs_shell": 0.44,
                             "risky": 0.66, "simple_local": 0.77,
-                            "escalate_web": 1.01, "escalate_shell": 1.01, "hard": 0.3, "caution": 0.1}
+                            "escalate_web": 1.01, "escalate_shell": 1.01, "reasoning": 0.5,
+                            "hard": 0.3, "caution": 0.1}
     monkeypatch.setenv("VOICE_ASSISTANT_ROUTER_THR_ESCALATE_SHELL", "0.9")
     monkeypatch.setenv("VOICE_ASSISTANT_ROUTER_THR_HARD", "0.25")
     r = TurnRouter("http://127.0.0.1:1", calibration_path=str(REPO_CAL), log_path=tmp_path / "r.jsonl")
@@ -566,7 +597,7 @@ def test_judge_without_only_asks_the_whole_rubric(router):
     state.body = judge_response(r, {})
     r.judge("hello")
     _, body = state.requests[-1]
-    assert [q["id"] for q in body["questions"]] == QUESTION_IDS
+    assert [q["id"] for q in body["questions"]] == QUESTION_IDS + ["reasoning"]
 
 
 # --- why there was no verdict (read by the judge alarm) ---------------------------

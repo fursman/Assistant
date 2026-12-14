@@ -889,6 +889,15 @@ ROUTER_THINK = os.getenv("VOICE_ASSISTANT_ROUTER_THINK", "1").strip().lower() \
     not in ("0", "false", "no", "off")
 LOCAL_THINK_BUDGET = int(os.getenv("VOICE_ASSISTANT_LOCAL_THINK_BUDGET", "8192"))
 LOCAL_THINK_FILLER = os.getenv("VOICE_ASSISTANT_LOCAL_THINK_FILLER", "Let me think about that.")
+# What the desktop shows when thinking comes on for one turn (empty: no popup). The filler says
+# it out loud; this is for whoever is looking at the screen instead.
+LOCAL_THINK_NOTE = os.getenv("VOICE_ASSISTANT_LOCAL_THINK_NOTE",
+                             "Thinking this one through. The answer will take a little longer.")
+# How hard a thinking turn thinks, for a model whose chat template takes a level (DeepSeek V4.1:
+# a name such as low, medium, high or max, or a number from 1 to 100). Sent as reasoning_effort
+# on thinking turns only. Empty (the default) sends nothing and the model's own default stands;
+# a template without levels ignores it.
+LOCAL_THINK_EFFORT = os.getenv("VOICE_ASSISTANT_LOCAL_THINK_EFFORT", "").strip().lower()
 # Qwen's recommended sampling for thinking mode (the LOCAL_LLM_TEMP/TOP_P defaults are its
 # non-thinking values). Used on turns where the reasoning is on.
 LOCAL_THINK_TEMP = float(os.getenv("VOICE_ASSISTANT_LOCAL_THINK_TEMP", "0.6"))
@@ -6335,9 +6344,17 @@ class VoiceAssistant:
         }
         if think and LOCAL_THINK_BUDGET > 0 and not (llm.think and not use_hard):
             extra_body["reasoning_budget_tokens"] = LOCAL_THINK_BUDGET
+        if think and LOCAL_THINK_EFFORT:
+            effort = int(LOCAL_THINK_EFFORT) if LOCAL_THINK_EFFORT.isdigit() else LOCAL_THINK_EFFORT
+            # Both places a server may read it from: the request (llama-server, Strata) and the
+            # template's own arguments.
+            extra_body["reasoning_effort"] = effort
+            extra_body["chat_template_kwargs"]["reasoning_effort"] = effort
         if use_hard or (think and not llm.think):
             if think:
-                self.logger.info(f"Router: thinking on for this turn (hard), budget {LOCAL_THINK_BUDGET} tokens")
+                level = f", effort {LOCAL_THINK_EFFORT}" if LOCAL_THINK_EFFORT else ""
+                self.logger.info(f"Router: thinking on for this turn (hard), budget {LOCAL_THINK_BUDGET} tokens{level}")
+                self._note_thinking_on()
             self._say_filler(LOCAL_THINK_FILLER)
 
         t0 = time.time()
@@ -8051,6 +8068,16 @@ class VoiceAssistant:
         if not starts:
             return []
         return list(history[starts[-turns] if len(starts) >= turns else starts[0]:])
+
+    def _note_thinking_on(self):
+        """Tell the desktop that this one turn gets the model's reasoning, so the longer wait
+        has a reason on screen. The reasoning itself replaces it as it streams (same slot)."""
+        if not LOCAL_THINK_NOTE:
+            return
+        try:
+            self._notify(f"🧠 {LOCAL_THINK_NOTE}", title="Thinking mode on", transient=True, slot="progress")
+        except Exception as e:
+            self.logger.debug(f"thinking note not shown: {e}")
 
     def _say_filler(self, text):
         """Speak a short phrase that is not part of the reply (it is not added to the

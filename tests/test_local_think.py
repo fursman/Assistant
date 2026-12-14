@@ -141,6 +141,9 @@ class Host(va.VoiceAssistant):
     def _maybe_notify_thinking(self):
         pass
 
+    def _notify(self, message, title="Voice Assistant", **kw):
+        self.notes = getattr(self, "notes", []) + [(title, message)]
+
     def _router_tool_choice(self):
         return "auto"
 
@@ -219,6 +222,40 @@ def test_hard_turn_thinks_under_a_budget_and_says_so(env):
     assert host._thinking_text.startswith("Hmm"), "the reasoning stream is captured, not spoken"
     assert host._assistant_text == "Forty-two."
     assert host.ledger.remembered == [("why does entropy always increase", "Forty-two.", "local")]
+
+
+def test_hard_turn_shows_that_thinking_came_on(env, monkeypatch):
+    host = Host(FakeClient(reasoning="Hmm."), FakeVerdict(hard=True))
+    host._stream_local_llm("why does entropy always increase", threading.Event())
+    assert host.notes == [("Thinking mode on", "🧠 " + va.LOCAL_THINK_NOTE)]
+    plain = Host(FakeClient(), FakeVerdict(hard=False))
+    plain._stream_local_llm("hello", threading.Event())
+    assert not getattr(plain, "notes", []), "a plain turn shows nothing"
+    monkeypatch.setattr(va, "LOCAL_THINK_NOTE", "")
+    quiet = Host(FakeClient(reasoning="Hmm."), FakeVerdict(hard=True))
+    quiet._stream_local_llm("why does entropy always increase", threading.Event())
+    assert not getattr(quiet, "notes", []), "an empty note is no popup"
+
+
+def test_thinking_turn_sends_the_effort_level_when_one_is_set(env, monkeypatch):
+    client = FakeClient(reasoning="Hmm.")
+    Host(client, FakeVerdict(hard=True))._stream_local_llm("why does entropy always increase", threading.Event())
+    body = client.chat.completions.calls[0]["extra_body"]
+    assert "reasoning_effort" not in body and body["chat_template_kwargs"] == {"enable_thinking": True}, \
+        "no level set: nothing sent, the model's default stands"
+    monkeypatch.setattr(va, "LOCAL_THINK_EFFORT", "high")
+    client = FakeClient(reasoning="Hmm.")
+    Host(client, FakeVerdict(hard=True))._stream_local_llm("why does entropy always increase", threading.Event())
+    body = client.chat.completions.calls[0]["extra_body"]
+    assert body["reasoning_effort"] == "high"
+    assert body["chat_template_kwargs"] == {"enable_thinking": True, "reasoning_effort": "high"}
+    monkeypatch.setattr(va, "LOCAL_THINK_EFFORT", "40")
+    client = FakeClient(reasoning="Hmm.")
+    Host(client, FakeVerdict(hard=True))._stream_local_llm("why does entropy always increase", threading.Event())
+    assert client.chat.completions.calls[0]["extra_body"]["reasoning_effort"] == 40, "a number goes as a number"
+    client = FakeClient()
+    Host(client, FakeVerdict(hard=False))._stream_local_llm("hello", threading.Event())
+    assert "reasoning_effort" not in client.chat.completions.calls[0]["extra_body"], "a plain turn sends no level"
 
 
 def test_router_think_switch_off(env, monkeypatch):

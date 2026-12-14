@@ -65,6 +65,18 @@ ROUTER_QUESTIONS: List[Tuple[str, str]] = [
     ("simple", "Is this a simple question or remark a small local model can answer well without tools? Confirming a proposed action is not simple."),
 ]
 QUESTION_IDS = [q for q, _ in ROUTER_QUESTIONS]
+
+# Asked after the fitted rubric, and read raw: no labels exist for it, so it has no fit. It is
+# what the hard decision reads. "simple" could not carry that: a proof or a word problem needs
+# no tool, so the judge calls it simple (0.73 to 0.85 on such turns, 2026-12-14), and no turn
+# in the log was ever hard. Asked outright the same judge splits them cleanly: 0.90 to 0.98 on
+# eight reasoning questions, under 0.02 on ten plain ones, none of forty logged turns past 0.5.
+# VOICE_ASSISTANT_ROUTER_REASONING=0 leaves it out, and hard falls back to the old reading.
+REASONING_QUESTION: Tuple[str, str] = (
+    "reasoning", "Does answering this well require careful step-by-step reasoning (math, logic, a proof, "
+                 "a multi-part comparison, planning or weighing trade-offs)?")
+ASK_REASONING = os.getenv("VOICE_ASSISTANT_ROUTER_REASONING", "1").strip().lower() \
+    not in ("0", "false", "no", "off")
 REQUIRED_QUESTIONS = ("addressed", "intelligible", "needs_web", "needs_shell", "risky", "simple")
 # What Verdict.junk / Verdict.drop read: asked on every call, whatever else is left out.
 JUNK_QUESTIONS = ("addressed", "intelligible")
@@ -81,7 +93,10 @@ DEFAULT_THRESHOLDS = {"drop_junk": 0.8, "needs_web": 0.2, "needs_shell": 0.2,
                       # probabilities; above 1 = never (the default: the local model has the
                       # same tools, and a Claude round trip is 25-75 s)
                       "escalate_web": 1.01, "escalate_shell": 1.01,
-                      # at or below this p(simple), a tool-free local turn gets the model's reasoning
+                      # from this p(reasoning) up, a tool-free local turn gets the model's reasoning
+                      "reasoning": 0.5,
+                      # the same decision for a verdict without the reasoning question: at or
+                      # below this p(simple)
                       "hard": 0.3,
                       # from this p(risky) up (below the risky bar) a local turn carries the caution marker
                       "caution": 0.1}
@@ -92,6 +107,7 @@ THRESHOLD_ENV = {"drop_junk": "VOICE_ASSISTANT_ROUTER_THR_DROP",
                  "simple_local": "VOICE_ASSISTANT_ROUTER_THR_SIMPLE",
                  "escalate_web": "VOICE_ASSISTANT_ROUTER_THR_ESCALATE_WEB",
                  "escalate_shell": "VOICE_ASSISTANT_ROUTER_THR_ESCALATE_SHELL",
+                 "reasoning": "VOICE_ASSISTANT_ROUTER_THR_REASONING",
                  "hard": "VOICE_ASSISTANT_ROUTER_THR_HARD",
                  "caution": "VOICE_ASSISTANT_ROUTER_THR_CAUTION"}
 
@@ -279,12 +295,21 @@ class Verdict:
         return "local"
 
     @property
+    def reasoning(self) -> bool:
+        """The judge says the answer wants step-by-step reasoning; False when it was not asked."""
+        return self._over("reasoning", "reasoning")
+
+    @property
     def hard(self) -> bool:
-        """Stays local, wants no tool, and is not a simple question: the model's own reasoning (or
-        a bigger model) is worth the wait."""
+        """Stays local, wants no tool, and wants reasoning: the model's own thinking (or a bigger
+        model) is worth the wait. A verdict without the reasoning question reads "not simple"
+        instead, as before it existed."""
+        if not (self.route == "local" and not self.needs_web and not self.needs_shell):
+            return False
+        if "reasoning" in self.probs:
+            return self.reasoning
         simple = self.probs.get("simple")
-        return (self.route == "local" and not self.needs_web and not self.needs_shell
-                and simple is not None and simple <= self.thresholds["hard"])
+        return simple is not None and simple <= self.thresholds["hard"]
 
     @property
     def caution(self) -> bool:
@@ -305,7 +330,7 @@ class Verdict:
         return {"drop": self.drop, "needs_web": self.needs_web, "needs_shell": self.needs_shell,
                 "risky": self.risky, "simple": self.simple, "followup": self.followup,
                 "question": self.question, "route": self.route, "escalate": self.escalate,
-                "hard": self.hard, "caution": self.caution, "junk": round(self.junk, 4)}
+                "reasoning": self.reasoning, "hard": self.hard, "caution": self.caution, "junk": round(self.junk, 4)}
 
     # -- presentation ---------------------------------------------------------
     def log_line(self) -> str:
@@ -383,6 +408,10 @@ class TurnRouter:
         self.fitted_model = str(cal.get("model") or "")
         self.thresholds = load_thresholds(cal.get("thresholds"))
         self._questions = [{"id": qid, "text": text, "options": list(OPTIONS)} for qid, text in rubric]
+        if ASK_REASONING and REASONING_QUESTION[0] not in self.calibration:
+            qid, text = REASONING_QUESTION
+            self.calibration[qid] = (1.0, 0.0)
+            self._questions.append({"id": qid, "text": text + " Answer yes or no.", "options": list(OPTIONS)})
 
     # -- setup ---------------------------------------------------------------
     @staticmethod
@@ -535,6 +564,8 @@ class TurnRouter:
         probs, raw, mass = {}, {}, {}
         # the rubric actually asked (from the calibration file), or the part of it a caller wanted
         for qid in (self.calibration if asked is None else [q for q in self.calibration if q in asked]):
+            if qid == REASONING_QUESTION[0] and qid not in by_id:
+                continue    # the extra question must never cost the verdict; hard reads "simple" then
             q = by_id[qid]
             opts = {o["text"]: o for o in q["options"]}
             ly, ln = float(opts["yes"]["logprob"]), float(opts["no"]["logprob"])
