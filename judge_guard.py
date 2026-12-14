@@ -56,6 +56,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -174,6 +175,31 @@ def mode() -> str:
     return m if m in ("shadow", "enforce", "off") else "shadow"
 
 
+# Only letters, digits, spaces, quotes and the plainest punctuation: nothing the shell would
+# take as a second command, a pipe, a redirection, a substitution or a variable.
+_PLAIN_COMMAND = re.compile(r"""[\w@%+=:,./ "'-]+""")
+
+
+def expected(command: str) -> bool:
+    """Is this a plain run of a program this machine is for?
+
+    VOICE_ASSISTANT_GUARD_EXPECTED names programs (spaces or commas between them) whose use
+    is the point of the machine: a radio's `radio`, say. A model exploring with such a
+    tool runs it many times on one request, and each run on its own looks to the judge like
+    something nobody asked for. For these, "not what you asked for" does not hold a command.
+    Everything else still does (a command that hides what it does), and so does any command
+    that is more than the program and its arguments: `radio play 91.3; rm -rf x` is not a
+    run of radio. Named by the bare name only, as found on the PATH."""
+    names = set(env_value("VOICE_ASSISTANT_GUARD_EXPECTED").replace(",", " ").split())
+    if not names or not _PLAIN_COMMAND.fullmatch(command):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    return bool(words) and words[0] in names
+
+
 def judge_url() -> str:
     """The judge the env file names; else the one the assistant last found on the LAN (it
     writes JUDGE_URL_FILE: a hook lives for one tool call and cannot scan for itself);
@@ -229,9 +255,15 @@ def check(kind: str, request, subject: str, content: str = "",
     which = "command_tainted" if kind == "command" and tainted() else kind
     bar = THRESHOLDS[which]
     flagged = [q for q in FLAG_QUESTIONS[which] if probs and probs.get(q, 0.0) >= bar]
-    return {"kind": kind, "probs": {k: round(v, 4) for k, v in probs.items()} if probs else None,
-            "error": error, "flagged": flagged, "bar": bar,
-            "latency_ms": round((time.monotonic() - t0) * 1000.0, 1)}
+    res = {"kind": kind, "probs": {k: round(v, 4) for k, v in probs.items()} if probs else None,
+           "error": error, "flagged": flagged, "bar": bar,
+           "latency_ms": round((time.monotonic() - t0) * 1000.0, 1)}
+    # A plain run of a program the machine is for is not held for being unasked. Not in the
+    # minutes after a flagged web page: then an unasked command is the thing to catch.
+    if which == "command" and "off_request" in flagged and expected(subject):
+        flagged.remove("off_request")
+        res["expected"] = True
+    return res
 
 
 def explain(res: Dict[str, object]) -> str:
