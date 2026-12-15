@@ -95,7 +95,7 @@ gpu_vram() {   # "<name>|<total MiB>" for the largest card, or nothing
 # will actually do, not just what is configured.
 resolve_backend() {
     local cfg="$1" gpu total st
-    case "$cfg" in claude|gemini|local|dsh) echo "$cfg (forced)"; return;; hosted) echo "claude (forced)"; return;; esac
+    case "$cfg" in claude|gemini|openai|local|dsh) echo "$cfg (forced)"; return;; hosted) echo "claude (forced)"; return;; esac
     if [[ "$cfg" == network && -n "$NETWORK_URL" ]]; then echo "network (forced, $NETWORK_URL)"; return; fi
     # Where auto settles when this machine cannot run its own model.
     local other=claude

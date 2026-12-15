@@ -422,7 +422,7 @@ REMOTE_TTS_VOICE = os.getenv("VOICE_ASSISTANT_REMOTE_TTS_VOICE", "af_heart").str
 # clause at a time; 5 s fell back to the local voice mid-reply, mixing voices.
 REMOTE_TTS_TIMEOUT = float(os.getenv("VOICE_ASSISTANT_REMOTE_TTS_TIMEOUT", "10"))
 REMOTE_SPEECH_TIERS = {t.strip() for t in os.getenv(
-    "VOICE_ASSISTANT_REMOTE_SPEECH_TIERS", "network,claude,gemini").split(",") if t.strip()}
+    "VOICE_ASSISTANT_REMOTE_SPEECH_TIERS", "network,openai,claude,gemini").split(",") if t.strip()}
 # How many units of a reply may be synthesising at once on the boards. A board
 # synthesises a sentence whole (that is where Kokoro's phrasing comes from), so
 # one at a time left a gap whenever a sentence took longer to make than the one
@@ -446,6 +446,12 @@ TTS_SPLIT_FIRST_MAX_RATIO = 2.5     # rest / first part, in characters
 # servers configured it is local whatever this says.
 SPEECH_MODE = "local" if os.getenv("VOICE_ASSISTANT_SPEECH", "network").strip().lower() \
     == "local" else "network"
+
+
+def _speech_retry_after(empty_looks: int) -> float:
+    """Seconds to the next look for speech servers after `empty_looks` looks
+    in a row that found none: 5, 10, 20, 40, then every minute."""
+    return float(min(60, 5 * 2 ** max(0, min(empty_looks, 10) - 1)))
 
 
 def _speech_discovering(kind: str) -> bool:
@@ -474,6 +480,8 @@ _SPEECH_SCANNED_AT = 0.0
 # Three tiers, by where the model runs:
 # "local"   -> llama-server on this machine (offline, run_shell tool)
 # "network" -> llama-server elsewhere on the LAN (VOICE_ASSISTANT_NETWORK_URL)
+# "openai"  -> OpenAI's own API (VOICE_ASSISTANT_OPENAI_API_KEY and _MODEL),
+#              driven by the same native loop as the two llama-server tiers
 # "claude"  -> Claude Code CLI, hosted (tools, filesystem, web; needs network)
 # "gemini"  -> the Antigravity CLI (`agy`), Google's hosted agent, signed in
 #              with a Google account (a paid AI Pro plan has Gemini 4 Argon)
@@ -597,6 +605,68 @@ NETWORK_SAMPLING = os.getenv("VOICE_ASSISTANT_NETWORK_SAMPLING", "server").strip
 NETWORK_LLM_THINK = os.getenv("VOICE_ASSISTANT_NETWORK_THINK",
                               os.getenv("VOICE_ASSISTANT_LOCAL_THINK", "0")).strip().lower() \
     not in ("0", "false", "no", "off", "")
+# The OpenAI tier: OpenAI's own API, spoken to by the native loop. There only
+# when both a key and a model name are set; the key goes to this URL and
+# nowhere else (LAN servers keep VOICE_ASSISTANT_NETWORK_API_KEY), and is never
+# logged or written to the status file. It is a tier of its own, not a network
+# server, so choosing it leaves VOICE_ASSISTANT_NETWORK_URL as it was.
+OPENAI_API_KEY = os.getenv("VOICE_ASSISTANT_OPENAI_API_KEY", "").strip()
+OPENAI_MODEL = os.getenv("VOICE_ASSISTANT_OPENAI_MODEL", "").strip()
+OPENAI_URL = (os.getenv("VOICE_ASSISTANT_OPENAI_URL", "").strip()
+              or "https://api.openai.com/v1").rstrip("/")
+OPENAI_TIMEOUT = float(os.getenv("VOICE_ASSISTANT_OPENAI_TIMEOUT", "").strip() or NETWORK_LLM_TIMEOUT)
+# The API has no /health: "answers" is an authenticated GET of the model's own
+# entry. Over the internet and TLS, so it gets longer than a LAN server's
+# check, and a yes is believed for a minute so a turn does not pay for it.
+OPENAI_HEALTH_TIMEOUT = float(os.getenv("VOICE_ASSISTANT_OPENAI_HEALTH_TIMEOUT", "3"))
+OPENAI_HEALTH_TTL = 60.0
+# The swap key's hosted stops (Claude, Gemini) count only when the CLI is
+# signed in, not merely installed. Off by default: macOS keeps the sign-in in
+# the Keychain, where it cannot be seen from here.
+SWAP_SIGNED_IN = os.getenv("VOICE_ASSISTANT_SWAP_SIGNED_IN", "0").strip().lower() \
+    not in ("0", "false", "no", "off", "")
+
+
+def _openai_configured() -> bool:
+    return bool(OPENAI_API_KEY and OPENAI_MODEL)
+
+
+def _claude_signed_in() -> bool:
+    """Whether the Claude CLI has credentials this service can see: a token in
+    the environment, or the file a login leaves (Linux; not the macOS Keychain)."""
+    if any(os.getenv(k, "").strip() for k in
+           ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")):
+        return True
+    home = Path(os.getenv("CLAUDE_CONFIG_DIR", "").strip() or Path.home() / ".claude")
+    try:
+        return (home / ".credentials.json").stat().st_size > 0
+    except OSError:
+        return False
+
+
+_GEMINI_SIGNED_IN = [0.0, False]     # when asked, what it said
+
+
+def _gemini_signed_in() -> bool:
+    """Whether the Antigravity CLI is signed in, by its own word: `agy login
+    --status` exits 0 when it is (about a second on a Pi 3). Not asked at all
+    when the CLI has never been run (no state directory), and an answer is
+    believed for a minute."""
+    if not (Path.home() / ".gemini" / "antigravity-cli").is_dir():
+        return False
+    now = time.monotonic()
+    if _GEMINI_SIGNED_IN[0] and now - _GEMINI_SIGNED_IN[0] < 60:
+        return _GEMINI_SIGNED_IN[1]
+    try:
+        yes = subprocess.run([shutil.which("agy") or "agy", "login", "--status"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, timeout=8).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        yes = False
+    _GEMINI_SIGNED_IN[:] = [now, yes]
+    return yes
+
+
 # The URL is the network tier's CURRENT server: the swap key moves it to the
 # next server on the LAN and writes it back to the env file. What was
 # configured at start stays first in the cycle, so the order does not shift
@@ -620,7 +690,7 @@ class LlmTier(NamedTuple):
     Built fresh from the module settings on every call (_llm_tier), so a
     change to one of them -- a test's monkeypatch included -- is seen at once.
     """
-    name: str           # "local" | "network"
+    name: str           # "local" | "network" | "openai"
     url: str            # OpenAI-compatible, normally ending in /v1
     model: str          # "" while a network server has not said what it serves
     harness: str        # "native" | "dsh"
@@ -635,7 +705,7 @@ class LlmTier(NamedTuple):
 
     @property
     def title(self) -> str:
-        return self.name.capitalize()
+        return "OpenAI" if self.name == "openai" else self.name.capitalize()
 
 
 # What network servers said they serve, by URL (see _detect_served_model).
@@ -643,6 +713,9 @@ _SERVED_MODELS = {}
 
 
 def _llm_tier(name: str = "local") -> LlmTier:
+    if name == "openai":
+        return LlmTier("openai", OPENAI_URL, OPENAI_MODEL, "native",
+                       OPENAI_API_KEY or "none", OPENAI_TIMEOUT, False)
     if name == "network":
         # What the server says it serves wins over the env file's name: a
         # server swapped to another model (Flash-Next -> Nemotron) is not
@@ -2142,6 +2215,8 @@ def _llm_health(url: str, timeout: float = 1.0) -> str:
     """
     if not url:
         return "down"
+    if _openai_configured() and url.rstrip("/") == OPENAI_URL:
+        return _openai_health()
     base = re.sub(r"/v1/?$", "", url.rstrip("/"))
     try:
         with urllib.request.urlopen(base + "/health", timeout=timeout) as r:
@@ -2150,6 +2225,33 @@ def _llm_health(url: str, timeout: float = 1.0) -> str:
         return "loading" if e.code == 503 else "down"
     except Exception:
         return "down"
+
+
+_OPENAI_READY_AT = 0.0
+
+
+def _openai_health() -> str:
+    """'ready' | 'down' for the OpenAI tier: whether the API answers for this
+    key and model (GET /models/<model>). No internet, a refused key or a model
+    it does not know are all 'down'."""
+    global _OPENAI_READY_AT
+    if time.monotonic() - _OPENAI_READY_AT < OPENAI_HEALTH_TTL and _OPENAI_READY_AT:
+        return "ready"
+    try:
+        req = urllib.request.Request(
+            f"{OPENAI_URL}/models/{urllib.parse.quote(OPENAI_MODEL, safe='')}",
+            headers={"Authorization": f"Bearer {OPENAI_API_KEY}"})
+        with urllib.request.urlopen(req, timeout=OPENAI_HEALTH_TIMEOUT) as r:
+            ok = r.status == 200
+    except urllib.error.HTTPError as e:
+        # The code only: never the request, which carries the key.
+        logging.getLogger("voice-assistant").info(
+            f"OpenAI: HTTP {e.code} for model {OPENAI_MODEL} at {OPENAI_URL}")
+        ok = False
+    except Exception:
+        ok = False
+    _OPENAI_READY_AT = time.monotonic() if ok else 0.0
+    return "ready" if ok else "down"
 
 
 def _local_llm_health(timeout: float = 1.0) -> str:
@@ -2679,13 +2781,16 @@ class _NoLocalStt:
 
     is_streaming = False
 
-    def __init__(self, logger):
+    def __init__(self, logger, look_again=None):
         self.logger = logger
+        self.look_again = look_again     # called when words were lost: look for the servers now
 
     def transcribe(self, audio, **kwargs):
         if len(audio) and np.any(audio):          # not the warm-up's second of silence
             self.logger.warning("No speech server answered and this machine has no recogniser "
                                 "of its own: nothing was heard")
+            if self.look_again is not None:
+                self.look_again()
         return [], None
 
 
@@ -4224,6 +4329,12 @@ class VoiceAssistant:
             return "gemini", "gemini", "asked for gemini"
         if pref == "local":
             return self._tier_backend("local"), "local", "asked for the local model"
+        if pref == "openai":
+            if _openai_configured():
+                return "local", "openai", "asked for OpenAI"
+            self.logger.warning("Asked for OpenAI but VOICE_ASSISTANT_OPENAI_API_KEY and "
+                                "_MODEL are not both set; using auto")
+            pref = "auto"
         if pref == "network":
             if NETWORK_LLM_URL:
                 return self._tier_backend("network"), "network", "asked for the network model"
@@ -4297,7 +4408,7 @@ class VoiceAssistant:
     def _set_llm_tier(self, tier: str):
         """Point the local and dsh backends at a tier ('claude' leaves them on
         the local one)."""
-        tier = tier if tier in ("local", "network") else "local"
+        tier = tier if tier in ("local", "network", "openai") else "local"
         if tier != getattr(self, "llm_tier", None):
             _forget_vision(_llm_tier(tier).url)     # can this one see? asked afresh
         self.llm_tier = tier
@@ -4781,7 +4892,7 @@ class VoiceAssistant:
             # through to the VM. Whisper is the fallback.
             loaded = False
             if not LOCAL_SPEECH:
-                self.stt = _NoLocalStt(self.logger)
+                self.stt = _NoLocalStt(self.logger, look_again=lambda: self._speech_rescan.set())
                 loaded = True
                 self.logger.info("No speech engines on this machine (VOICE_ASSISTANT_LOCAL_SPEECH=0): "
                                  "recognition and the voice are the LAN servers'")
@@ -5635,8 +5746,8 @@ class VoiceAssistant:
         llm = self._llm()
         # `local`, `dsh` and `claude` as before; the network tier, under either
         # harness, is `network` (`label` says which harness).
-        which = ("network" if driver not in ("claude", "gemini") and llm.name == "network"
-                 else driver)
+        which = (llm.name if driver not in ("claude", "gemini")
+                 and llm.name in ("network", "openai") else driver)
         payload = {
             "text": symbols.get(state, ""),
             "class": [state, which],
@@ -6413,11 +6524,17 @@ class VoiceAssistant:
                 del kwargs["temperature"], kwargs["top_p"]
                 kwargs["extra_body"] = {k: v for k, v in extra_body.items()
                                         if k not in ("top_k", "presence_penalty")}
+            if llm.name == "openai" and not use_hard:
+                # OpenAI's own API: its sampling, none of llama.cpp's extras,
+                # and the cap under the name its newer models insist on.
+                del kwargs["temperature"], kwargs["top_p"], kwargs["extra_body"]
+                kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
             if LOCAL_TOOLS_ENABLED and step < LOCAL_MAX_TOOL_ITERS and tools:
                 kwargs["tools"] = tools
                 if step == 0 and look_hint and LOOK_FORCE and not force_failed:
                     kwargs["tool_choice"] = "required"
-                    kwargs["max_tokens"] = min(kwargs["max_tokens"], LOOK_FORCE_MAX_TOKENS)
+                    cap = "max_tokens" if "max_tokens" in kwargs else "max_completion_tokens"
+                    kwargs[cap] = min(kwargs[cap], LOOK_FORCE_MAX_TOKENS)
                 elif tool_choice != "auto":
                     kwargs["tool_choice"] = tool_choice
 
@@ -7344,6 +7461,8 @@ class VoiceAssistant:
             return "Gemini" + (f" · {GEMINI_MODEL}" if GEMINI_MODEL and not spoken else "")
         llm = self._llm()
         if spoken:
+            if llm.name == "openai":
+                return "OpenAI"
             return f"the {llm.name} model" + (" under the DeepSeek Harness" if backend == "dsh" else "")
         # Which server, once there is more than one to tell apart.
         where = []
@@ -7358,7 +7477,7 @@ class VoiceAssistant:
     # does not have (see _tier_available). The DeepSeek Harness is not a stop:
     # it is how a tier is driven (VOICE_ASSISTANT_<TIER>_HARNESS). "network"
     # is one stop per model server known (_network_servers).
-    BACKEND_CYCLE = ("local", "network", "claude", "gemini")
+    BACKEND_CYCLE = ("local", "network", "openai", "claude", "gemini")
 
     def _tier_available(self, tier: str) -> bool:
         """Worth a stop in the cycle. Local: as `auto` judges it, except that an
@@ -7367,9 +7486,12 @@ class VoiceAssistant:
             return self._local_tier_state()[0] != "absent"
         if tier == "network":
             return bool(_network_servers())
+        if tier == "openai":
+            # Keyed, and the API answers for that key and model right now.
+            return _openai_configured() and _llm_health(OPENAI_URL) != "down"
         if tier == "gemini":
-            return self._gemini_available
-        return self._claude_available
+            return self._gemini_available and (not SWAP_SIGNED_IN or _gemini_signed_in())
+        return self._claude_available and (not SWAP_SIGNED_IN or _claude_signed_in())
 
     def _network_answers(self, server: NetworkServer) -> bool:
         """A network server is worth a stop when its port answers: ready, or
@@ -7435,8 +7557,11 @@ class VoiceAssistant:
         elif value == "network" and not NETWORK_LLM_URL:
             # None configured, but the LAN has some: the first that answers.
             server = next((s for s in _network_servers() if self._network_answers(s)), None)
-        if value not in ("local", "network", "dsh", "claude", "gemini", "auto"):
+        if value not in ("local", "network", "openai", "dsh", "claude", "gemini", "auto"):
             return {"ok": False, "error": f"unknown backend {value!r}"}
+        if value == "openai" and not _openai_configured():
+            return {"ok": False, "error": "OpenAI needs VOICE_ASSISTANT_OPENAI_API_KEY and "
+                                          "VOICE_ASSISTANT_OPENAI_MODEL in the env file"}
         if value == "gemini" and not self._gemini_available:
             return {"ok": False, "error": "the Antigravity CLI (agy) is not installed"}
         if server is not None and _server_key(server.url) != _server_key(NETWORK_LLM_URL):
@@ -8824,13 +8949,20 @@ class VoiceAssistant:
         """Keep the speech pools stocked with the boards that announce
         themselves, for the kinds the env file does not list. A scan is about
         a second, in this thread only: a turn uses whatever the pools hold. At
-        start, every SPEECH_DISCOVER_INTERVAL seconds, and every minute while
-        nothing has been found (a board still booting, or no LAN yet)."""
+        start and every SPEECH_DISCOVER_INTERVAL seconds. While nothing has
+        been found (no LAN yet at start-up, a board still booting) it looks
+        again after 5 seconds, then 10, 20, 40 and every minute from there: a
+        machine with no recogniser of its own is deaf until a board is found,
+        and a minute between looks left one deaf for two and a half minutes
+        after it was switched on. Words lost for want of a server bring the
+        next look forward (_NoLocalStt)."""
+        empty_looks = 0
         while True:
             self._discover_speech_servers()
             nothing = not any(_SPEECH_FOUND.get(k) for k in ("stt", "tts") if _speech_discovering(k))
-            self._speech_rescan.wait(min(SPEECH_DISCOVER_INTERVAL, 60) if nothing
-                                     else SPEECH_DISCOVER_INTERVAL)
+            empty_looks = empty_looks + 1 if nothing else 0
+            self._speech_rescan.wait(min(SPEECH_DISCOVER_INTERVAL, _speech_retry_after(empty_looks))
+                                     if nothing else SPEECH_DISCOVER_INTERVAL)
             self._speech_rescan.clear()
 
     def _discover_speech_servers(self) -> bool:

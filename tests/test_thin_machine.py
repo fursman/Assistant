@@ -29,6 +29,20 @@ def test_no_recogniser_hears_nothing_and_says_so_except_for_the_warm_up(caplog):
     assert "nothing was heard" in caplog.text
 
 
+def test_lost_words_ask_for_another_look_for_speech_servers_and_the_warm_up_does_not():
+    looks = []
+    stt = va._NoLocalStt(LOG, look_again=lambda: looks.append(1))
+    stt.transcribe(np.zeros(16000, np.float32))
+    assert looks == []
+    stt.transcribe(np.ones(16000, np.float32) * 0.1)
+    assert looks == [1]
+
+
+def test_looks_for_speech_servers_come_quickly_at_first_and_settle_at_a_minute():
+    assert [va._speech_retry_after(n) for n in (1, 2, 3, 4, 5, 6, 50)] == [5, 10, 20, 40, 60, 60, 60]
+    assert va._speech_retry_after(0) == 5
+
+
 def test_no_voice_is_silence_and_says_what_was_not_said_after_the_warm_up(caplog):
     tts = va._NoLocalTts(LOG)
     with caplog.at_level(logging.WARNING):

@@ -247,8 +247,8 @@ With one server it is local, network, Claude as it always was; without a GPU
 it goes network, Claude. The same thing from a terminal:
 
 ```bash
-assistant --swap                 # local -> each network server -> Claude -> Gemini -> local
-assistant --backend network      # or local, claude (hosted), gemini, dsh, auto
+assistant --swap                 # local -> each network server -> OpenAI -> Claude -> Gemini -> local
+assistant --backend network      # or local, openai, claude (hosted), gemini, dsh, auto
 assistant --model fable          # or opus, sonnet, haiku
 assistant --effort xhigh         # or low, medium, high, max
 ```
@@ -294,6 +294,15 @@ Three tiers, by where the model runs:
   lists what it found and, at a terminal, asks before adding the first (or
   another by number) to the env file; otherwise it prints the lines to add.
   A URL already set is never replaced.
+- **openai** — OpenAI's own API, driven by the same tool loop as the two
+  llama-server tiers. It exists only when `VOICE_ASSISTANT_OPENAI_API_KEY` and
+  `VOICE_ASSISTANT_OPENAI_MODEL` are both in the env file; then it is a stop on
+  the swap key, after the LAN servers. The key goes to that API and nowhere
+  else, and choosing it leaves `VOICE_ASSISTANT_NETWORK_URL` alone. The stop is
+  skipped when the API does not answer for that key and model (no internet, a
+  refused key, an unknown model). Its request carries none of llama.cpp's
+  extras and no sampling settings. Built against a stand-in: no real OpenAI
+  reply has been tried yet.
 - **hosted** — the Claude Code CLI (`claude`; "hosted" is accepted as a name).
 - **gemini** — Google's [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli)
   (`agy`), a hosted agent like Claude with its own shell, files and web, on
@@ -1396,7 +1405,8 @@ optional.
 
 | variable | default | meaning |
 |---|---|---|
-| `VOICE_ASSISTANT_LLM_BACKEND` | `auto` | `auto`, `local`, `network`, `claude` (or `hosted`), `gemini` (the Antigravity CLI), or `dsh` (the local tier under the DeepSeek Harness) |
+| `VOICE_ASSISTANT_LLM_BACKEND` | `auto` | `auto`, `local`, `network`, `openai`, `claude` (or `hosted`), `gemini` (the Antigravity CLI), or `dsh` (the local tier under the DeepSeek Harness) |
+| `VOICE_ASSISTANT_SWAP_SIGNED_IN` | `0` | `1`: the swap key stops at Claude only when the CLI has credentials (a token in the environment, or `~/.claude/.credentials.json`), and at Gemini only when `agy login --status` says it is signed in (asked at most once a minute). Asking for either by name is not affected. Leave off on macOS, where the sign-in is in the Keychain |
 | `VOICE_ASSISTANT_LOCAL_HARNESS` | `native` | what drives the local model: `native` or `dsh` |
 | `VOICE_ASSISTANT_LLM_FALLBACK` | `1` | answer with Claude while the local or network model is down |
 | `VOICE_ASSISTANT_LOCAL_MIN_VRAM_MIB` | `15000` | VRAM needed to pick the local model |
@@ -1428,6 +1438,18 @@ optional.
 Sampling, history, tools and thinking budget are the `_LOCAL_` settings below;
 the key, harness, timeout and thinking above apply to every network server.
 Nothing here starts or stops the remote server.
+
+### OpenAI
+
+| variable | default | meaning |
+|---|---|---|
+| `VOICE_ASSISTANT_OPENAI_API_KEY` | (unset) | an OpenAI API key; with the model below it makes the `openai` tier and its stop on the swap key. Sent only to the URL below, never logged |
+| `VOICE_ASSISTANT_OPENAI_MODEL` | (unset) | the model to ask for, as OpenAI names it. There is no default: without it there is no tier |
+| `VOICE_ASSISTANT_OPENAI_URL` | `https://api.openai.com/v1` | where that API is |
+| `VOICE_ASSISTANT_OPENAI_TIMEOUT` | `_NETWORK_TIMEOUT` | seconds one completion may take |
+| `VOICE_ASSISTANT_OPENAI_HEALTH_TIMEOUT` | `3` | seconds to wait for the API to say it knows the model, before the swap key skips it |
+
+History, tools and the reply cap are the `_LOCAL_` settings, as for a network server.
 
 ### Local model
 
@@ -1582,7 +1604,7 @@ win over both.
 | `VOICE_ASSISTANT_REMOTE_TTS` | (unset) | synthesis server(s) on the LAN, URLs, comma-separated for a pool; unset = the boards found on the LAN |
 | `VOICE_ASSISTANT_SPEECH_DISCOVER_INTERVAL` | `300` | seconds between looks for speech boards announcing themselves over mDNS (every minute while none is found), for a kind with no list above; `0` = never look |
 | `VOICE_ASSISTANT_REMOTE_TTS_VOICE` | `af_heart` | the synthesis server's own voice name |
-| `VOICE_ASSISTANT_REMOTE_SPEECH_TIERS` | `network,claude,gemini` | tiers that use the LAN speech servers |
+| `VOICE_ASSISTANT_REMOTE_SPEECH_TIERS` | `network,openai,claude,gemini` | tiers that use the LAN speech servers |
 | `VOICE_ASSISTANT_SPEECH` | `network` | `local` keeps recognition and synthesis on this machine whatever the tier; `network` uses the LAN speech servers for the tiers above. Local whenever no server is configured; SUPER+SHIFT+M, `assistant --speech` and "switch speech to local" write it back |
 | `VOICE_ASSISTANT_REMOTE_TTS_PREBUFFER` | `0.8` | seconds queued before a board's first word plays |
 | `VOICE_ASSISTANT_REMOTE_TTS_AHEAD` | `4` | units of a reply synthesising at once on the board pool, one per board answering, played in order; `1` is one at a time |

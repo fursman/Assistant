@@ -140,8 +140,8 @@ def main():
                    help="Claude model to use from here on")
     p.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"),
                    help="Claude effort level to use from here on")
-    p.add_argument("--backend", choices=("local", "network", "claude", "hosted", "gemini",
-                                         "dsh", "auto"),
+    p.add_argument("--backend", choices=("local", "network", "openai", "claude", "hosted",
+                                         "gemini", "dsh", "auto"),
                    help="select a backend explicitly (hosted = claude; gemini = the "
                         "Antigravity CLI; dsh = the local model under the DeepSeek Harness)")
     p.add_argument("--voice-only", choices=("on", "off", "toggle"),
